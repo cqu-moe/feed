@@ -28,7 +28,7 @@
 //   node scripts/check-architecture.mjs --dot    Graphviz DOT on stdout
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import ts from 'typescript';
@@ -55,8 +55,35 @@ const IMPLEMENTATIONS_FOR_DECLARATION = {
   '.d.ts': ['.ts', '.tsx', '.js', '.jsx'],
 };
 
-export function analyze(projectRoot) {
-  projectRoot = resolve(projectRoot);
+function importMetaProperty(node, name) {
+  return node && ts.isPropertyAccessExpression(node) && node.name.text === name
+    && ts.isMetaProperty(node.expression) && node.expression.keywordToken === ts.SyntaxKind.ImportKeyword;
+}
+
+function viteReference(node) {
+  if (ts.isCallExpression(node) && importMetaProperty(node.expression, 'glob')) {
+    return { kind: 'glob', expression: node.getText() };
+  }
+  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'URL'
+    || !importMetaProperty(node.arguments?.[1], 'url')) return null;
+
+  const [url] = node.arguments;
+  let expression = node.getText();
+  if (ts.isStringLiteralLike(url)) {
+    // Vite watches the physical file. A query or fragment changes the output URL,
+    // but must not hide that file (including when ?inline embeds its bytes).
+    const path = url.text.split(/[?#]/, 1)[0];
+    if (!path || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(path)) return null;
+    if (path !== url.text) {
+      const start = url.getStart() - node.getStart();
+      expression = expression.slice(0, start) + JSON.stringify(path) + expression.slice(start + url.getWidth());
+    }
+  }
+  return { kind: 'url', expression };
+}
+
+export async function analyze(projectRoot) {
+  projectRoot = ts.sys.realpath(resolve(projectRoot));
   const relativeToRoot = absolutePath => relative(projectRoot, absolutePath).split('\\').join('/');
   const rootOf = absolutePath => {
     const path = relative(projectRoot, absolutePath);
@@ -72,6 +99,14 @@ export function analyze(projectRoot) {
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
   };
+
+  function assetTarget(file, browserModule, bundlesStyle) {
+    if (rootOf(file)) return { kind: 'file', file };
+    if (browserModule && relativeToRoot(file).startsWith('public/')) {
+      return bundlesStyle && extname(file).toLowerCase() === '.css' ? { kind: 'file', file } : { kind: 'external' };
+    }
+    return { kind: 'escape', file };
+  }
 
   // { kind: 'file' | 'external' | 'unresolved' | 'escape', file? }
   function resolveSpecifier(specifier, containingFile, kind) {
@@ -89,13 +124,8 @@ export function analyze(projectRoot) {
       if (!isLocal && !(css && sourceAsset)) return { kind: 'external' };
       if (fromProjectRoot && !sourceAsset) path = join(projectRoot, 'public', request);
       if (!existsSync(path)) return { kind: 'unresolved' };
-      if (rootOf(path)) return { kind: 'file', file: path };
-      if (relativeToRoot(path).startsWith('public/') && browserModule) {
-        const bundlesStyle = css ? kind === 'import' : sourceAsset && !/[?&](?:raw|url)(?:[&#]|$)/.test(specifier);
-        return bundlesStyle && extname(path).toLowerCase() === '.css'
-          ? { kind: 'file', file: path } : { kind: 'external' };
-      }
-      return { kind: 'escape', file: path };
+      const bundlesStyle = css ? kind === 'import' : sourceAsset && !/[?&](?:raw|url)(?:[&#]|$)/.test(specifier);
+      return assetTarget(path, browserModule, bundlesStyle);
     }
     const resolved = ts.resolveModuleName(lookup, containingFile, options, ts.sys).resolvedModule;
     if (!resolved) return isLocal ? { kind: 'unresolved' } : { kind: 'external' };
@@ -115,12 +145,16 @@ export function analyze(projectRoot) {
     return { kind: 'file', file: resolvedPath };
   }
 
+  const viteReferences = [];
   function importsOf(sourceFile) {
     const imports = [];
     const problems = [];
+    const browser = ['src', 'shared'].includes(rootOf(sourceFile.fileName));
     const lineOf = node => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
     const add = (node, specifier, kind) => imports.push({ specifier, kind, line: lineOf(node) });
     function visit(node) {
+      const reference = browser && viteReference(node);
+      if (reference) viteReferences.push({ ...reference, file: sourceFile.fileName, line: lineOf(node) });
       if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
         add(node, node.moduleSpecifier.text, node.importClause?.isTypeOnly ? 'type' : 'import');
       } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
@@ -188,8 +222,8 @@ export function analyze(projectRoot) {
 
   const visitedPublicCss = new Set();
   function addImports(file, root, imports) {
-    for (const { specifier, kind, line } of imports) {
-      const result = resolveSpecifier(specifier, file, kind);
+    for (const { specifier, kind, line, target } of imports) {
+      const result = target ?? resolveSpecifier(specifier, file, kind);
       if (result.kind === 'external') continue;
       if (result.kind === 'unresolved') problems.push({ file, line, message: `cannot resolve '${specifier}'` });
       else if (result.kind === 'escape') problems.push({ file, line, message: `'${specifier}' resolves outside ${ROOTS.join('/')}: ${relativeToRoot(result.file)}` });
@@ -220,6 +254,36 @@ export function analyze(projectRoot) {
       addImports(file, root, parsed.imports);
     } else if (['src', 'shared'].includes(root) && extname(file).toLowerCase() === '.css') {
       addImports(file, root, cssImportsOf(file));
+    }
+  }
+
+  if (viteReferences.length) {
+    const { createServer } = await import('vite');
+    const server = await createServer({
+      root: projectRoot, logLevel: 'silent',
+      server: { middlewareMode: true, ws: false, watch: null, preTransformRequests: false },
+      optimizeDeps: { noDiscovery: true, include: [] },
+    });
+    try {
+      const { moduleGraph, pluginContainer } = server.environments.client;
+      for (const { file, line, kind, expression } of viteReferences) {
+        try {
+          // Transform each expression at its real importer so Vite owns glob
+          // expansion and asset resolution, and each edge retains its source line.
+          const entry = await moduleGraph.ensureEntryFromUrl('/' + relativeToRoot(file));
+          await pluginContainer.transform('export default ' + expression, entry.id);
+          for (const dependency of entry.importedModules) {
+            if (!dependency.file || !isAbsolute(dependency.file) || dependency.file.split(/[\\/]/).includes('node_modules')) continue;
+            const bundlesStyle = kind === 'glob' && !/[?&](?:raw|url)(?:[&#]|$)/.test(dependency.id);
+            const target = assetTarget(dependency.file, true, bundlesStyle);
+            addImports(file, rootOf(file), [{ kind, line, specifier: expression, target }]);
+          }
+        } catch (error) {
+          problems.push({ file, line, message: `Vite could not resolve ${kind}: ${error.message}` });
+        }
+      }
+    } finally {
+      await server.close();
     }
   }
 
@@ -381,7 +445,7 @@ export function report(graph) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const graph = analyze(join(dirname(fileURLToPath(import.meta.url)), '..'));
+  const graph = await analyze(join(dirname(fileURLToPath(import.meta.url)), '..'));
   console.log(process.argv.includes('--dot') ? toDot(graph) : report(graph));
   process.exit(graph.ok ? 0 : 1);
 }
