@@ -5,6 +5,17 @@ import {build} from 'esbuild';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 
 import {login,oauthProvider} from './helpers/oauth-provider.mjs';
+import {
+  readOwnedSubscriptionRow,
+  readRuntimeRowsForOwner,
+  readRuntimeRowsForOwners,
+  readSubscriptionRow,
+  readSubscriptionRowsForList,
+  readSubscriptionTargetIds,
+  readSubscriptionTargetsView,
+} from '../worker/subscription-read.mjs';
+import { rssUrlForOwner } from '../worker/subscription-credentials.mjs';
+import { runtimeContextFor } from '../worker/subscription-runtime.mjs';
 
 const feedOrigin='https://feed.test';
 const policyOrigin='https://policy.test';
@@ -459,3 +470,73 @@ async function applyMigration(db,sql){
     .filter(statement=>statement&&!/^PRAGMA\b/i.test(statement));
   for(const statement of statements)await db.prepare(statement).run();
 }
+
+test('shared subscription reads return rows directly and keep credentials out of runtime projections',async()=>{
+  const calls=[];
+  const row={id:'row',sourceId:'src'};
+  let snapshot=null;
+  const db={prepare(sql){return {bind(...args){return {
+    async first(){calls.push({sql,args,method:'first'});
+      return /deleted_source_ids_json/.test(sql)?snapshot:null;},
+    async all(){calls.push({sql,args,method:'all'});return {results:[row]};},
+  };}};}};
+
+  assert.equal(await readSubscriptionRow(db,'sub-a'),null);
+  assert.equal(await readOwnedSubscriptionRow(db,'owner-a','sub-a'),null);
+  assert.deepEqual(await readSubscriptionRowsForList(db,'owner-a'),[row]);
+  assert.deepEqual(await readRuntimeRowsForOwner(db,'owner-a'),[row]);
+  assert.deepEqual(await readRuntimeRowsForOwners(db,['owner-a','owner-a']),[row]);
+  assert.deepEqual(await readRuntimeRowsForOwners(db,[]),[]);
+  assert.deepEqual(await readSubscriptionTargetIds(db,'sub-a'),[row]);
+  assert.deepEqual(await readSubscriptionTargetsView(db,{id:'sub-a',deletedAt:null}),
+    {targets:[row],savedSourceIds:['src']});
+  assert.equal(calls.length,7,'an active row reads targets only');
+  snapshot={deleted_source_ids_json:'["frozen"]'};
+  assert.deepEqual(await readSubscriptionTargetsView(db,{id:'sub-a',deletedAt:123}),
+    {targets:[row],savedSourceIds:['frozen']});
+  assert.equal(calls.length,9,'a deleted row adds exactly one snapshot read');
+  assert.match(calls[8].sql,/deleted_source_ids_json/);
+  assert.deepEqual(calls[8].args,['sub-a']);
+  snapshot=null;
+  assert.deepEqual(await readSubscriptionTargetsView(db,{id:'sub-a',deletedAt:123}),
+    {targets:[row],savedSourceIds:['src']},'a vanished snapshot row falls back to active ids');
+
+  const [single,owned,listed]=calls;
+  for(const call of [single,owned,listed])
+    assert.match(call.sql,/rss_token_ciphertext AS rssTokenCiphertext/,'presented rows decrypt the RSS link');
+  assert.deepEqual(single.args,['sub-a']);
+  assert.equal(single.method,'first');
+  assert.equal(owned.method,'first');
+  assert.equal(listed.method,'all');
+  assert.deepEqual(owned.args,['sub-a','owner-a']);
+  assert.match(owned.sql,/WHERE id=\? AND owner_sub=\?/);
+  assert.match(listed.sql,/ORDER BY priority,created_at,id,deleted_at$/);
+
+  const [ownerRuntime,ownersRuntime]=calls.slice(3,5);
+  for(const call of [ownerRuntime,ownersRuntime]){
+    assert.doesNotMatch(call.sql,/rss_token_ciphertext|rss_token_generation/,'runtime rows never select credentials');
+  }
+  assert.doesNotMatch(ownerRuntime.sql,/ORDER BY/,'single-owner runtime rows keep the original unordered read');
+  assert.match(ownersRuntime.sql,/ORDER BY priority,created_at,id$/);
+  assert.deepEqual(ownersRuntime.args,['owner-a'],'duplicate owners collapse to one binding');
+});
+
+test('rssUrlForOwner short-circuits on rssRevoked alone and never decrypts a revoked credential',async()=>{
+  const env={FEED_SESSION_ENCRYPTION_KEY:'test-session-encryption-key'};
+  const row={id:'aaaaaaaaaaaaaaaaaaaaaaaa',ownerSub:'owner-a',rssTokenGeneration:1,rssRevoked:1,rssTokenCiphertext:'broken'};
+  assert.equal(await rssUrlForOwner(env,row),null);
+  await assert.rejects(rssUrlForOwner(env,{...row,rssRevokedAt:123,rssRevoked:0}),/RSS credential is unavailable/,
+    'rssRevokedAt alone no longer short-circuits; rssRevoked is the only signal');
+  await assert.rejects(rssUrlForOwner(env,{...row,rssRevoked:0}),/RSS credential is unavailable/,
+    'a live row reaches decryption and surfaces a malformed credential');
+});
+
+test('runtimeContextFor maps one recipient envelope to the shared runtime inputs',()=>{
+  const policy={access:true,subscriptionLimit:{kind:'limited',value:2}};
+  assert.deepEqual(runtimeContextFor({ok:true,data:{policy,recipient:{status:'verified',email:'a@b.test'}}}),
+    {policyState:{status:'available',policy},recipientStatus:'verified'});
+  assert.deepEqual(runtimeContextFor({ok:true,data:{policy,recipient:{status:'unverified'}}}),
+    {policyState:{status:'available',policy},recipientStatus:'unverified'});
+  assert.deepEqual(runtimeContextFor({ok:false,code:'AUTH_UNAVAILABLE'}),
+    {policyState:{status:'auth_unavailable',policy:{access:false,subscriptionLimit:{kind:'missing'}}},recipientStatus:'unverified'});
+});

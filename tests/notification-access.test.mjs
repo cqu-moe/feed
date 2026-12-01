@@ -102,3 +102,66 @@ async function seedReadyEvent(mf, { id, title, firstSeenAt, readyAt }) {
   ]);
   return id;
 }
+
+test('shared subscription reads keep owner scope, revoked and deleted rows, and one recipient call per owner', async () => {
+  const { mf, db, setPolicy, setPolicyService } = await subscriptionsFixture({ clock: now });
+  const policyCalls = async () => (await setPolicyService({})).policyCalls;
+  try {
+    await setPolicy('read-owner', { access: true, limit: { kind: 'limited', value: 10 } });
+    await setPolicy('other-owner', { access: true, limit: { kind: 'limited', value: 10 } });
+    const created = await subscriptionsInvoke(mf, 'change', { id: 'read-owner' }, {
+      requestId: 'shared-read-owner-subscription', name: '共享读取订阅', sourceIds: ['jwc'], emailMode: 'off',
+    });
+    assert.equal(created.status, 200, JSON.stringify(created));
+    const own = created.body.subscription;
+    const other = await subscriptionsInvoke(mf, 'change', { id: 'other-owner' }, {
+      requestId: 'shared-read-other-subscription', name: '他人订阅', sourceIds: ['jwc'], emailMode: 'off',
+    });
+    assert.equal(other.status, 200, JSON.stringify(other));
+
+    const foreign = await notificationInvoke(mf, 'readSubscription', own.id, 'other-owner');
+    assert.equal(foreign.status, 200);
+    assert.equal(foreign.body, null, 'owner scope must reject another owner before any runtime or target read');
+    const invalid = await notificationInvoke(mf, 'readSubscription', 'not-an-id', 'read-owner');
+    assert.equal(invalid.body, null);
+
+    await db.prepare('UPDATE subscriptions SET rss_revoked_at=? WHERE id=?').bind(now, own.id).run();
+    const revoked = await notificationInvoke(mf, 'readSubscription', own.id, 'read-owner');
+    assert.equal(revoked.status, 200, JSON.stringify(revoked));
+    assert.equal(revoked.body.rssUrl, null);
+    assert.equal(revoked.body.rssStatus, 'rss_revoked');
+    assert.equal(revoked.body.effectiveStatus, 'active');
+    assert.deepEqual(revoked.body.targetSourceIds, ['jwc']);
+
+    await db.prepare('UPDATE subscriptions SET deleted_at=?,deleted_source_ids_json=? WHERE id=?')
+      .bind(now, JSON.stringify(['jwc']), own.id).run();
+    const deleted = await notificationInvoke(mf, 'readSubscription', own.id, 'read-owner');
+    assert.equal(deleted.status, 200, JSON.stringify(deleted));
+    assert.equal(deleted.body.effectiveStatus, 'deleted');
+    assert.deepEqual(deleted.body.savedSourceIds, ['jwc']);
+    assert.equal(deleted.body.rssStatus, 'rss_revoked');
+
+    await db.prepare('UPDATE subscriptions SET deleted_at=NULL,deleted_source_ids_json=?,rss_revoked_at=NULL WHERE id=?')
+      .bind('[]', own.id).run();
+    await setPolicyService({ outage: true, policyCalls: 0 });
+    const outage = await notificationInvoke(mf, 'readSubscription', own.id, 'read-owner');
+    assert.equal(outage.status, 200, JSON.stringify(outage));
+    assert.equal(outage.body.effectiveStatus, 'auth_unavailable');
+    assert.equal(outage.body.emailStatus, 'mail_off', 'mail_off is decided by emailMode before Auth state');
+    assert.equal(outage.body.selected, false);
+    assert.match(outage.body.rssUrl, /^\/rss\?token=/);
+    await setPolicyService({ outage: false });
+
+    const before = await policyCalls();
+    const listed = await subscriptionsInvoke(mf, 'list', { id: 'read-owner' });
+    assert.equal(listed.status, 200, JSON.stringify(listed));
+    assert.equal(listed.body.subscriptions.length, 1);
+    assert.equal(await policyCalls() - before, 1, 'listing reads Auth once for the single owner');
+
+    const drained = await notificationInvoke(mf, 'assessDelivery', 'read-owner', 'aaaaaaaaaaaaaaaaaa990004');
+    assert.equal(drained.status, 200, JSON.stringify(drained));
+    assert.equal(await policyCalls() - before, 2, 'assessment adds one recipient lookup for its owner');
+  } finally {
+    await mf.dispose();
+  }
+});

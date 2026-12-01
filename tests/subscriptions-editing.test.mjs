@@ -9,6 +9,46 @@ import {
   subscriptionsFixture,
 } from './helpers/subscriptions-fixture.mjs';
 
+test('update checks capability expansion before writing and reads Auth once after commit', async () => {
+  const { mf, db, login, setPolicy, setPolicyService } = await subscriptionsFixture();
+  const policyCalls = async () => (await setPolicyService({})).policyCalls;
+  try {
+    await setPolicy('boundary-editor', { access: true, limit: { kind: 'limited', value: 5 } });
+    const cookie = await login('boundary-editor');
+    const created = await subscriptionCall(mf, '/api/subscriptions', {
+      cookie, method: 'POST', origin: feedOrigin,
+      body: { requestId: 'boundary-create', name: '边界订阅', sourceIds: ['jwc'], emailMode: 'off' },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const id = created.body.subscription.id;
+    const update = (requestId, expectedVersion, sourceIds) => subscriptionCall(mf, `/api/subscriptions/${id}`, {
+      cookie, method: 'PATCH', origin: feedOrigin,
+      body: { requestId, expectedVersion, name: '边界订阅', sourceIds, emailMode: 'off', requestedEnabled: true, priority: 0 },
+    });
+
+    let before = await policyCalls();
+    const renamed = await update('boundary-non-expanding', 1, ['jwc']);
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.equal(await policyCalls() - before, 1, 'a non-expanding update only reads Auth after commit');
+
+    before = await policyCalls();
+    const expanded = await update('boundary-expanding', 2, ['jwc', 'intex']);
+    assert.equal(expanded.status, 200, JSON.stringify(expanded.body));
+    assert.equal(await policyCalls() - before, 2, 'expansion reads policy before the write and recipient once after it');
+
+    await setPolicyService({ outage: true, policyCalls: 0 });
+    const blocked = await update('boundary-outage-expansion', 3, ['jwc', 'intex', 'news']);
+    assert.equal(blocked.status, 503, JSON.stringify(blocked.body));
+    const stored = await db.prepare('SELECT config_version FROM subscriptions WHERE id=?').bind(id).first();
+    assert.equal(stored.config_version, 3, 'an Auth failure before an expanding write leaves the row untouched');
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM subscription_sources WHERE subscription_id=? AND removed_at IS NULL')
+      .bind(id).first()).n, 2);
+    await setPolicyService({ outage: false });
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test('distinct target changes remain valid when the server clock has the same millisecond', async () => {
   const { mf, admin } = await subscriptionsFixture({ clock: 1791800000000 });
   try {
