@@ -175,6 +175,56 @@ test('Vite root imports resolve from the project root and respect browser and sh
   assert.match(invalid.problems[0].message, /cannot resolve '\/shared\/missing'/);
 });
 
+test('CSS imports follow the real stylesheet location and preserve each importing root', () => {
+  const files = {
+    'src/main.ts': "import './site.css?inline';",
+    'src/site.css': "@import '/themes/bridge.css'; @import 'tailwindcss';",
+    'public/themes/bridge.css': "@import './colors.css';",
+    'public/themes/colors.css': "@import '/src/colors.css';",
+    'public/unused.css': "@import '/worker/escape.css';",
+    'src/colors.css': ".local { background: url(logo.svg); mask: url('/brand/mark.svg'); }",
+    'src/logo.svg': '<svg/>',
+    'public/brand/mark.svg': '<svg/>',
+    'worker/escape.css': 'body { color: red; }',
+    'shared/tokens.css': ':root { color: blue; }',
+  };
+  const clean = analyzeFixture(files);
+  assert.equal(clean.ok, true);
+  assert.ok(edge(clean, 'src/main.ts', 'src/site.css'));
+  assert.ok(edge(clean, 'public/themes/bridge.css', 'public/themes/colors.css'));
+  assert.ok(edge(clean, 'public/themes/colors.css', 'src/colors.css'));
+  assert.ok(edge(clean, 'src/colors.css', 'src/logo.svg'));
+  assert.ok(!clean.files.includes('public/unused.css'));
+
+  for (const [changes, from, to] of [
+    [{ 'src/site.css': "@import '/worker/escape.css';" }, 'src/site.css', 'worker/escape.css'],
+    [{ 'src/main.ts': "import '/public/unused.css';" }, 'public/unused.css', 'worker/escape.css'],
+    [{ 'public/themes/colors.css': "@import '../../worker/escape.css';" }, 'public/themes/colors.css', 'worker/escape.css'],
+    [{ 'shared/tokens.css': "@import '/themes/bridge.css';" }, 'public/themes/colors.css', 'src/colors.css'],
+    [{ 'shared/tokens.css': "a { mask: url('/src/logo.svg'); }" }, 'shared/tokens.css', 'src/logo.svg'],
+  ]) {
+    const graph = analyzeFixture({ ...files, ...changes });
+    assert.deepEqual(graph.problems, []);
+    assert.deepEqual(graph.layerViolations.map(v => [v.from, v.to]), [[from, to]]);
+  }
+});
+
+test('CSS cycles and missing local files are reported while external URLs stay outside the graph', () => {
+  const graph = analyzeFixture({
+    'src/site.css': "@import '/theme.css';\na { mask: url(#shape); background: url(https://cdn.test/asset.png); }",
+    'public/theme.css': "@import '/src/site.css';\n@import './missing.css';",
+  });
+  assert.deepEqual(graph.cycles.map(cycle => cycle.members), [['public/theme.css', 'src/site.css']]);
+  assert.deepEqual(graph.problems, [
+    { file: 'public/theme.css', line: 2, message: "cannot resolve './missing.css'" },
+  ]);
+  const escape = analyzeFixture({
+    'src/site.css': "@import '../scripts/internal.css';",
+    'scripts/internal.css': 'a { color: red; }',
+  });
+  assert.match(escape.problems[0].message, /outside.*scripts\/internal\.css/);
+});
+
 test('two-node, three-node, self and cross-root cycles list their members and the edges to break', () => {
   const graph = analyzeFixture({
     'worker/a.mjs': "import { b } from './b.mjs';\nexport const a = () => b;\n",

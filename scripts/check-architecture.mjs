@@ -30,6 +30,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
 import ts from 'typescript';
 
 const ROOTS = ['worker', 'src', 'shared', 'crawler'];
@@ -73,18 +74,28 @@ export function analyze(projectRoot) {
   };
 
   // { kind: 'file' | 'external' | 'unresolved' | 'escape', file? }
-  function resolveSpecifier(specifier, containingFile) {
-    const browserModule = ['src', 'shared'].includes(rootOf(containingFile));
+  function resolveSpecifier(specifier, containingFile, kind) {
+    const css = extname(containingFile).toLowerCase() === '.css';
+    if (css && /^(?:[a-z][a-z0-9+.-]*:|\/\/|[?#])/i.test(specifier)) return { kind: 'external' };
+    const browserModule = css || ['src', 'shared'].includes(rootOf(containingFile));
     const fromProjectRoot = browserModule && specifier.startsWith('/') && !specifier.startsWith('//');
     const isLocal = fromProjectRoot || specifier.startsWith('./') || specifier.startsWith('../');
-    const request = browserModule && isLocal ? specifier.split(/[?#]/, 1)[0] : specifier;
+    const request = browserModule && (isLocal || css) ? specifier.split(/[?#]/, 1)[0] : specifier;
     const lookup = fromProjectRoot ? join(projectRoot, request) : request;
-    if (ASSET_EXTENSIONS.has(extname(request).toLowerCase())) {
-      if (!isLocal) return { kind: 'external' };
-      const assetPath = resolve(dirname(containingFile), lookup);
-      // Vite serves public/ assets at the root URL without bundling a source module.
-      if (fromProjectRoot && !existsSync(assetPath) && existsSync(join(projectRoot, 'public', request))) return { kind: 'external' };
-      return rootOf(assetPath) && existsSync(assetPath) ? { kind: 'file', file: assetPath } : { kind: 'unresolved' };
+    if (css || ASSET_EXTENSIONS.has(extname(request).toLowerCase())) {
+      let path = resolve(dirname(containingFile), lookup);
+      const sourceAsset = existsSync(path);
+      // Bare CSS filenames can refer to siblings. Package imports stay external.
+      if (!isLocal && !(css && sourceAsset)) return { kind: 'external' };
+      if (fromProjectRoot && !sourceAsset) path = join(projectRoot, 'public', request);
+      if (!existsSync(path)) return { kind: 'unresolved' };
+      if (rootOf(path)) return { kind: 'file', file: path };
+      if (relativeToRoot(path).startsWith('public/') && browserModule) {
+        const bundlesStyle = css ? kind === 'import' : sourceAsset && !/[?&](?:raw|url)(?:[&#]|$)/.test(specifier);
+        return bundlesStyle && extname(path).toLowerCase() === '.css'
+          ? { kind: 'file', file: path } : { kind: 'external' };
+      }
+      return { kind: 'escape', file: path };
     }
     const resolved = ts.resolveModuleName(lookup, containingFile, options, ts.sys).resolvedModule;
     if (!resolved) return isLocal ? { kind: 'unresolved' } : { kind: 'external' };
@@ -131,6 +142,24 @@ export function analyze(projectRoot) {
     return { imports, problems };
   }
 
+  function cssImportsOf(file) {
+    const contents = readFileSync(file, 'utf8');
+    try {
+      const { metafile } = buildSync({
+        stdin: { contents, loader: 'css' }, bundle: false, write: false, metafile: true, logLevel: 'silent',
+      });
+      const lines = contents.split(/\r?\n/);
+      return metafile.outputs['stdin.css'].imports.map(({ path, kind }) => ({
+        specifier: path, kind: kind === 'import-rule' ? 'import' : 'url',
+        line: lines.findIndex(line => line.includes(path)) + 1,
+      }));
+    } catch (error) {
+      const diagnostic = error.errors?.[0];
+      problems.push({ file, line: diagnostic?.location?.line ?? 0, message: `could not parse CSS: ${diagnostic?.text ?? error.message}` });
+      return [];
+    }
+  }
+
   const nodes = new Set();
   const sources = new Map();
   const problems = [];
@@ -157,11 +186,10 @@ export function analyze(projectRoot) {
     if (existsSync(join(projectRoot, root))) visitDirectory(join(projectRoot, root));
   }
 
-  for (const [file, sourceFile] of sources) {
-    const { imports, problems: importProblems } = importsOf(sourceFile);
-    problems.push(...importProblems.map(problem => ({ file, ...problem })));
+  const visitedPublicCss = new Set();
+  function addImports(file, root, imports) {
     for (const { specifier, kind, line } of imports) {
-      const result = resolveSpecifier(specifier, file);
+      const result = resolveSpecifier(specifier, file, kind);
       if (result.kind === 'external') continue;
       if (result.kind === 'unresolved') problems.push({ file, line, message: `cannot resolve '${specifier}'` });
       else if (result.kind === 'escape') problems.push({ file, line, message: `'${specifier}' resolves outside ${ROOTS.join('/')}: ${relativeToRoot(result.file)}` });
@@ -170,8 +198,28 @@ export function analyze(projectRoot) {
       else {
         if (!edges.has(file)) edges.set(file, new Map());
         if (!edges.get(file).has(result.file)) edges.get(file).set(result.file, []);
-        edges.get(file).get(result.file).push({ kind, line, specifier });
+        edges.get(file).get(result.file).push({ kind, line, specifier, root });
+        nodes.add(result.file);
+        // Public stylesheets inherit the allowed dependencies of each importing root.
+        if (!rootOf(result.file)) {
+          const visitKey = `${root}\0${result.file}`;
+          if (!visitedPublicCss.has(visitKey)) {
+            visitedPublicCss.add(visitKey);
+            addImports(result.file, root, cssImportsOf(result.file));
+          }
+        }
       }
+    }
+  }
+  for (const file of nodes) {
+    const root = rootOf(file);
+    const source = sources.get(file);
+    if (source) {
+      const parsed = importsOf(source);
+      problems.push(...parsed.problems.map(problem => ({ file, ...problem })));
+      addImports(file, root, parsed.imports);
+    } else if (['src', 'shared'].includes(root) && extname(file).toLowerCase() === '.css') {
+      addImports(file, root, cssImportsOf(file));
     }
   }
 
@@ -198,17 +246,19 @@ export function analyze(projectRoot) {
     return chain.map(relativeToRoot);
   };
   for (const [from, targets] of edges) {
-    const fromRoot = rootOf(from);
     for (const [to, records] of targets) {
       const toPath = relativeToRoot(to);
       const [first] = records;
-      const violation = { from, to, ...first };
-      if (!ALLOWED_ROOTS[fromRoot].includes(rootOf(to))) {
-        layerViolations.push({ ...violation, reason: `${fromRoot} may only depend on ${ALLOWED_ROOTS[fromRoot].join(', ')}` });
-      } else if (fromRoot === 'worker' && rootOf(to) === 'crawler' && !WORKER_CRAWLER_ENTRIES.includes(toPath)) {
-        layerViolations.push({ ...violation, reason: `worker may only load ${WORKER_CRAWLER_ENTRIES.join(', ')} from crawler` });
-      } else if (fromRoot === 'crawler' && rootOf(to) === 'crawler' && toPath === WORKER_PLATFORM_ENTRY) {
-        layerViolations.push({ ...violation, reason: `only worker may import the Worker platform entry ${WORKER_PLATFORM_ENTRY}; crawler code that needs the pure helpers must not pull in the Durable Object` });
+      const violation = { from, to, line: first.line, specifier: first.specifier, kind: first.kind };
+      for (const fromRoot of new Set(records.map(record => record.root))) {
+        const toRoot = rootOf(to) ?? fromRoot;
+        if (!ALLOWED_ROOTS[fromRoot].includes(toRoot)) {
+          layerViolations.push({ ...violation, reason: `${fromRoot} may only depend on ${ALLOWED_ROOTS[fromRoot].join(', ')}` });
+        } else if (fromRoot === 'worker' && toRoot === 'crawler' && !WORKER_CRAWLER_ENTRIES.includes(toPath)) {
+          layerViolations.push({ ...violation, reason: `worker may only load ${WORKER_CRAWLER_ENTRIES.join(', ')} from crawler` });
+        } else if (fromRoot === 'crawler' && toRoot === 'crawler' && toPath === WORKER_PLATFORM_ENTRY) {
+          layerViolations.push({ ...violation, reason: `only worker may import the Worker platform entry ${WORKER_PLATFORM_ENTRY}; crawler code that needs the pure helpers must not pull in the Durable Object` });
+        }
       }
     }
   }
