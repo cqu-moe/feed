@@ -6,7 +6,7 @@
 
 `.github/workflows/ci.yml` 在 main push、PR 和手动触发时运行。单测/Miniflare 集成测试分成 2 片；前端构建、设计规范、Worker/Docker dry-run 与浏览器回归共用一个安装环境；两轮真实 Auth/Feed 的 reader、ingestion、mail E2E；2 片邮件负向校验互相并行。手动运行额外覆盖 Firefox 和 WebKit。未删除用例、第二轮、移动端或负向校验。所有 job 使用 `ubuntu-latest`，包括路径判断、汇总门禁及文档 PR 的空 E2E 检查，避免 `ubuntu-slim` 无法分配运行器时阻塞门禁。
 
-同一 PR 新提交取消旧运行。main 和手动运行使用独立 run ID 分组，既不取消正在运行的提交，也不挤掉等待中的提交。main 的纯根目录 Markdown 或 `docs/` 变更使用 `paths-ignore`；PR 始终生成检查，由完整 diff 判断是否只改文档。纯文档 PR 跳过重任务，但仍展开 E2E matrix 并跳过内部步骤，使 6 个必需名称都出现，汇总检查成功。代码移入文档目录、空 diff 或路径判断失败都不能绕过校验。
+同一 PR 的新提交会取消旧运行。main 和手动运行使用独立 run ID 分组。PR 始终生成检查，按完整 diff 选择测试。main 的普通文档提交跳过 CI。若文档变更包含 `docs/architecture/current.md`，PR 和 main 都在路径判断 job 中运行独立的 D1 所有权测试，仅使用仓库指定的 Node。文档 PR 仍展开 E2E matrix 并跳过内部步骤，以保留 6 个必需检查名称。代码移入文档目录或空 diff 会执行全套检查，路径判断失败会阻止汇总通过。
 
 保留现有 7 个必需检查名称。`Tests, build, design and Worker packaging` 是汇总门禁：所有分片、浏览器、打包、业务 E2E 和邮件负向校验必须成功；代码 PR 中的跳过、失败或取消均阻止通过。路径判断与汇总门禁是真实依赖，其余检查不串行等待。E2E 与汇总 job 使用 `!cancelled()`，避免 `always()` 在取消旧 PR 时仍继续执行并阻塞新提交；普通失败仍会触发汇总并拒绝通过。
 

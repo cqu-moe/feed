@@ -3,9 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
+    paths:
+      - '**'
+      - '!*.md'
+      - '!docs/**'
+      - 'docs/architecture/current.md'
   # Keep required checks present on documentation-only PRs.
   pull_request:
   workflow_dispatch:
@@ -21,7 +23,7 @@ jobs:
   changes:
     name: Classify changed paths
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.paths.outputs.code }}
     steps:
@@ -33,14 +35,25 @@ jobs:
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ "$EVENT" = pull_request ]; then
-            git diff --no-renames --name-only -z "$BASE...$HEAD" | node scripts/ci-changes.mjs >> "$GITHUB_OUTPUT"
+            range="$BASE...$HEAD"
+          elif [ "$EVENT" = push ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            range="$BASE..$HEAD"
           else
             echo 'code=true' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          git diff --no-renames --name-only -z "$range" | node scripts/ci-changes.mjs >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        if: steps.paths.outputs.ownership_only == 'true'
+        with:
+          node-version-file: .nvmrc
+      - name: Verify D1 ownership against the migrations
+        if: steps.paths.outputs.ownership_only == 'true'
+        run: node --test tests/d1-ownership.test.mjs
 
   unit:
     name: Unit and integration tests (${{ matrix.shard }}/2)

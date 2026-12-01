@@ -1,30 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { analyze, toDot } from '../scripts/check-architecture.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-
-test('every application table in the migrated database has a documented writing boundary', () => {
-  const db = new DatabaseSync(':memory:');
-  try {
-    const migrations = join(projectRoot, 'migrations');
-    for (const name of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
-      db.exec(readFileSync(join(migrations, name), 'utf8'));
-    }
-    const tables = db.prepare("SELECT name FROM pragma_table_list WHERE type IN ('table','virtual') AND name NOT GLOB 'sqlite_*' ORDER BY name").all();
-    const map = readFileSync(join(projectRoot, 'docs/architecture/current.md'), 'utf8');
-    const rows = map.split('\n').filter(line => line.startsWith('| `'));
-    const documented = rows.flatMap(line => [...line.split('|')[1].matchAll(/`([a-z_0-9]+)`/g)].map(match => match[1]));
-    assert.deepEqual(documented.sort(), tables.map(table => table.name));
-  } finally {
-    db.close();
-  }
-});
 
 const temporaryRoots = [];
 test.after(() => { for (const root of temporaryRoots) rmSync(root, { recursive: true, force: true }); });
