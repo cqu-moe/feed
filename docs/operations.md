@@ -191,7 +191,7 @@ pnpm exec wrangler d1 migrations apply cqu-feed-mvp --local
 | `POST /internal/operations/replay` | 仅对指定 `{outboxId,topic}` 重放持久化原文，保持业务身份 |
 | `POST /internal/operations/tasks/:taskId/recover` | 只恢复指定 Workflow 任务；先查询平台状态，active/waiting 不新建实例 |
 
-诊断的 `configuration` 给出持久任务和邮件实际采用的重试参数。例如将任务基础延迟设为 900000 毫秒、最大延迟设为 60000 毫秒时，诊断显示生效的最大延迟为 900000 毫秒。单条任务的下次到期时间还会考虑源站的 Retry-After。
+诊断的 `configuration` 给出持久任务和邮件实际采用的重试参数。例如将任务基础延迟设为 900000 毫秒、最大延迟设为 60000 毫秒时，诊断显示生效的最大延迟为 900000 毫秒。单条任务的下次到期时间还会考虑源站的 Retry-After。邮件按整次计数，`MAX_MAIL_ATTEMPTS=2.1` 或 `2.5` 都在第 3 次达到上限，诊断也显示 3。
 
 Worker 内没有列出 Cloudflare DLQ 原消息的 API。运营诊断以持久 outbox 与 `outbox_receipts` 为审查来源：超过 `QUEUE_DEAD_LETTER_AFTER_MS` 仍未 processed 的 sent 消息、或有失败回执的消息，按对应业务队列展示为候选；人工重放会把同一 JSON payload 发回原业务 Queue，消费者继续用 outbox/task/message 幂等身份去重。Cloudflare DLQ 中的原消息仍按平台保留策略存在，云端 DLQ 存量与告警属于 T17 隔离验收。
 

@@ -61,7 +61,7 @@ test('a suppression committed at the final submission boundary prevents a provid
   }finally{await f.mf.dispose();}
 });
 
-for(const [configured,limit] of [[undefined,6],['0',6],['2.5',2.5],['99',10]])
+for(const [configured,limit] of [[undefined,6],['0',6],['2.5',3],['2.1',3],['99',10]])
 test(`mail recovery stops at the reported attempt limit with MAX_MAIL_ATTEMPTS=${configured}`,async()=>{
   let submissions=0;
   const bindings=configured===undefined?{}:{MAX_MAIL_ATTEMPTS:configured};
@@ -77,7 +77,7 @@ test(`mail recovery stops at the reported attempt limit with MAX_MAIL_ATTEMPTS=$
     const diagnostics=await adminRequest(f.mf,f.admin,'/internal/operations/diagnostics',undefined,{method:'GET'});
     assert.equal(diagnostics.status,200);
     assert.equal(diagnostics.body.configuration.maxMailAttempts,limit);
-    for(let attempt=1;attempt<=Math.ceil(limit);attempt++){
+    for(let attempt=1;attempt<=limit;attempt++){
       await f.db.prepare("UPDATE outbox SET state='sent',attempts=? WHERE topic='feed-mail'").bind(attempt).run();
       await f.mail('recover');
       const error=await f.db.prepare("SELECT last_error FROM mail_messages WHERE kind='immediate'").first('last_error');

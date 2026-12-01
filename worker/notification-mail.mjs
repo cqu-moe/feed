@@ -12,7 +12,8 @@ const terminal=new Set(['accepted','delivered','bounced','complained','cancelled
 const safeCode=value=>/^[a-z0-9_]{1,80}$/.test(value??'')?value:'provider_unavailable';
 
 export function mailAttemptLimit(env){
-  return Math.max(1,Math.min(10,Number(env.MAX_MAIL_ATTEMPTS)||6));
+  // A whole-number ledger first reaches a fractional threshold on the next integer attempt.
+  return Math.ceil(Math.max(1,Math.min(10,Number(env.MAX_MAIL_ATTEMPTS)||6)));
 }
 
 // Notifications owns the delivery ledger; transport and provider adapters never claim items.
