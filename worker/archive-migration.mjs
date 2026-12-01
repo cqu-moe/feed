@@ -1,3 +1,4 @@
+import {archiveObjectKey} from './archive-objects.mjs';
 import {Buffer} from 'node:buffer';
 import {cleanError,sha,fileKind} from './utils.mjs';
 import {reconcileRevision} from './archive-reconcile.mjs';
@@ -7,7 +8,6 @@ import {pdfPages} from './pdf-text.mjs';
 const RUN_ID='mvp-v1';
 const idPattern=/^[a-f0-9]{24}$/;
 const requestPattern=/^[A-Za-z0-9._:-]{8,100}$/;
-const immutableKey=hash=>`objects/sha256/${hash.slice(0,2)}/${hash}`;
 const legacyRevision=`a.prefix IS NOT NULL AND NOT EXISTS(
   SELECT 1 FROM article_revisions r WHERE r.article_id=a.id
   AND NOT EXISTS(SELECT 1 FROM archive_migration_articles m WHERE m.revision_id=r.id))`;
@@ -571,7 +571,7 @@ export function createArchiveMigration(env,{now=()=>Date.now(),lifecycle}={}){
       if(rawAttachment?.filename&&requirement.filename&&rawAttachment.filename!==requirement.filename)return null;
       if(validHash(rawAttachment?.sha256)&&rawAttachment.sha256!==ocrRequirement.input_hash)return null;
       if(validHash(frozen?.sha256)&&frozen.sha256!==ocrRequirement.input_hash)return null;
-      const saved=await env.ARCHIVE.get(immutableKey(requirement.object_hash)).catch(()=>null);
+      const saved=await env.ARCHIVE.get(archiveObjectKey(requirement.object_hash)).catch(()=>null);
       if(!saved)return null;
       const bytes=new Uint8Array(await saved.arrayBuffer()),hash=await sha(bytes);
       if(hash!==requirement.object_hash||hash!==ocrRequirement.input_hash)return null;
@@ -693,7 +693,7 @@ export function createArchiveMigration(env,{now=()=>Date.now(),lifecycle}={}){
       const complete=await env.DB.prepare(`SELECT slot_key,kind,name,object_hash,input_hash FROM revision_requirements WHERE revision_id=?`)
         .bind(context.revision_id).all();
       const body=complete.results.find(row=>row.kind==='body');
-      const bodyText=await(await env.ARCHIVE.get(immutableKey(body.object_hash))).text();
+      const bodyText=await(await env.ARCHIVE.get(archiveObjectKey(body.object_hash))).text();
       const files=complete.results.filter(row=>['attachment','body_pdf'].includes(row.kind))
         .sort((a,b)=>Number(a.slot_key.split(':')[1])-Number(b.slot_key.split(':')[1]));
       const semanticFingerprint=await fingerprintContent({title:context.revision_title,body:bodyText,
@@ -850,7 +850,7 @@ function rememberObject(map,object){
 
 async function storeImmutable(env,bytes,mediaType,timestamp){
   const value=bytes instanceof Uint8Array?bytes:new TextEncoder().encode(bytes);
-  const hash=await sha(value),key=immutableKey(hash);
+  const hash=await sha(value),key=archiveObjectKey(hash);
   let object=await env.ARCHIVE.head(key);
   if(!object){
     object=await env.ARCHIVE.put(key,value,{onlyIf:{etagDoesNotMatch:'*'},sha256:hash,

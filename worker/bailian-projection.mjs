@@ -1,3 +1,4 @@
+import {archiveObjectKey} from './archive-objects.mjs';
 import {readingTitleSql} from './reading.mjs';
 import {revisionOcr} from './archive-versions.mjs';
 import {loadLegacySearchNotice} from './bailian-legacy.mjs';
@@ -66,7 +67,7 @@ export async function loadSearchNotice(env,articleId){
   const sourceMetadata=JSON.parse(article.sourceMetadata??'{}');
   const tableKey=sourceMetadata.tableMarkupHash===undefined
     ?readable.find(row=>row.kind==='snapshot')?.objectKey
-    :sourceMetadata.tableMarkupHash?objectKeyFromHash(sourceMetadata.tableMarkupHash):null;
+    :sourceMetadata.tableMarkupHash?archiveObjectKey(sourceMetadata.tableMarkupHash):null;
   const text=normalizeText(await webSearchText(env,tableKey,await bodyObject.text(),pdfDocuments));
   projection.documents.push({slot:'body',filename:null,label:text?'网页正文':'通知标题',text});
   projection.documents.sort((left,right)=>left.slot.localeCompare(right.slot,undefined,{numeric:true}));
@@ -88,8 +89,4 @@ function normalizedDay(value){
   if(typeof value!=='string')return null;
   const match=/^(\d{4}-\d{2}-\d{2})/.exec(value);
   return match?match[1]:null;
-}
-
-function objectKeyFromHash(hash){
-  return `objects/sha256/${hash.slice(0,2)}/${hash}`;
 }

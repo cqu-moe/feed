@@ -3,7 +3,7 @@ import {TEXTIN_MODEL,TEXTIN_CACHE_VERSION,textinConfig} from './textin-ocr.mjs';
 import {pdfPages} from './pdf-text.mjs';
 import {aggregateOcrProjection,applyOcrEntries,validateOcrProjection} from './archive-ocr-view.mjs';
 import {cachedPdfText,reservePages} from './ocr-cache.mjs';
-import {storeTextObject} from './archive-objects.mjs';
+import {archiveObjectKey,storeTextObject} from './archive-objects.mjs';
 import {launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
 import {WorkflowEntrypoint} from 'cloudflare:workers';
 import {createTaskRuntime,failOcrTask,finishOcrTask} from './task-runtime.mjs';
@@ -289,7 +289,7 @@ async function updateCurrentProjection(env,descriptor,derived){
       FROM revision_requirements q WHERE q.revision_id=? ORDER BY q.slot_key`).bind(row.revision_id).all();
     const body=requirements.results.find(item=>item.kind==='body');
     if(!body?.object_hash)continue;
-    const bodyObject=await env.ARCHIVE.get(objectKeyFromHash(body.object_hash));
+    const bodyObject=await env.ARCHIVE.get(archiveObjectKey(body.object_hash));
     if(!bodyObject)throw new Error('Current projection body is unavailable');
     let text=await bodyObject.text();
     for(let attempt=0;attempt<5;attempt++){
@@ -317,7 +317,7 @@ async function updateCurrentProjection(env,descriptor,derived){
           continue;
         }
         if(!requirement.object_hash)throw new Error('Current projection OCR result is unavailable');
-        const output=await readOutputObject(env,objectKeyFromHash(requirement.object_hash));
+        const output=await readOutputObject(env,archiveObjectKey(requirement.object_hash));
         if(output.inputHash!==requirement.input_hash)throw new Error('Current projection OCR identity is invalid');
         entries.push({
           slotKey:requirement.slot_key,inputHash:requirement.input_hash,resultHash:requirement.object_hash,
@@ -346,7 +346,7 @@ async function updateCurrentProjection(env,descriptor,derived){
 
 async function readCurrentProjection(env,resultHash,requirements){
   const ocrRequirements=requirements.filter(requirement=>requirement.kind==='body_ocr');
-  const output=await readJsonObject(env,objectKeyFromHash(resultHash));
+  const output=await readJsonObject(env,archiveObjectKey(resultHash));
   if(Array.isArray(output.inputs)){
     return validateOcrProjection(output,ocrRequirements.map(requirement=>({
       slotKey:requirement.slot_key,inputHash:requirement.input_hash,filename:requirement.filename,
@@ -371,10 +371,6 @@ async function readOutputObject(env,key){
   if(!hashPattern.test(output?.inputHash??'')||!Array.isArray(output.pages)||!output.pages.length)
     throw new Error('Current projection OCR identity is invalid');
   return output;
-}
-
-function objectKeyFromHash(hash){
-  return `objects/sha256/${hash.slice(0,2)}/${hash}`;
 }
 
 export class ArchiveOcrWorkflow extends WorkflowEntrypoint{
