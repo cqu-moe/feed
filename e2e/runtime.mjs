@@ -14,7 +14,6 @@ import { createMailFixture } from './mail-runtime.mjs';
 import { createIngestionFixture } from './ingestion-runtime.mjs';
 
 export const FEED_E2E_BASE_COMMIT = 'dc57c11a324e9e0091dfc3f0c0ddf666f205069e';
-export const AUTH_E2E_COMMIT = '9cbfed93dcd73b626c6e9d7f0b663ce679c0d1bd';
 
 function base64Url(bytes) {
   return Buffer.from(bytes).toString('base64url');

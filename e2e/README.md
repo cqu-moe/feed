@@ -6,8 +6,8 @@ The existing Playwright reading/PDF regressions remain separate and unchanged.
 
 ## Prepare
 
-Create a clean Auth checkout **inside this worktree's `.e2e/` directory** at
-`d9bf0c5e6d5cc459029da6a345991b8d0f13f514`. Install its root dependencies
+Create a clean Auth checkout **inside this worktree's `.e2e/` directory** using the commit in
+[`auth-revision.txt`](auth-revision.txt). Install its root dependencies
 with its npm lockfile, and its frontend dependencies with its pnpm lockfile.
 Do not symlink writable `node_modules` from another checkout: Auth's TypeScript
 build stores incremental caches there. The runner rebuilds both applications.
@@ -15,7 +15,7 @@ build stores incremental caches there. The runner rebuilds both applications.
 ```sh
 pnpm install --frozen-lockfile
 git clone --no-checkout https://github.com/cqu-moe/auth.git .e2e/auth-checkout
-git -C .e2e/auth-checkout checkout --detach d9bf0c5e6d5cc459029da6a345991b8d0f13f514
+git -C .e2e/auth-checkout checkout --detach "$(cat e2e/auth-revision.txt)"
 npm --prefix .e2e/auth-checkout ci
 pnpm --dir .e2e/auth-checkout/frontend install --frozen-lockfile
 FEED_E2E_AUTH_CHECKOUT=.e2e/auth-checkout pnpm test:e2e
@@ -30,11 +30,9 @@ manifest records the actual HEAD, dirty state, source digest and both bundles.
 Auth must be the exact clean pinned commit. An existing output directory is an
 error, protecting earlier evidence.
 
-This pinned Auth commit predates `feed.admin`. The migration-ready E2E code
-expects the parent to replace `AUTH_E2E_COMMIT` (and the checkout command above)
-with the exact clean Auth commit that exposes `feed.admin` to OAuth
-introspection and inherits it for `admin`/`superAdmin`; until then, run
-`tsc --project e2e/tsconfig.json` locally and do not bypass the runner's pin.
+The reader, ingestion and mail suites use the same Auth revision as the CI checkout.
+Update the revision file when validating a new Auth contract. The runner checks
+the checkout before it prepares accounts or starts either application.
 
 Only the external verification-mail provider and Turnstile browser script are
 substituted; the browser still performs Auth's real authorization flow and the
