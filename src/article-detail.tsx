@@ -18,6 +18,8 @@ import {
   parseArticleDetail,
   parseArticleRevisions,
   requestJson,
+  readingRequestState,
+  type ReadingRequestState,
   type ArticleDetailResponse,
   type ArticleRevisionsResponse,
   type Attachment,
@@ -37,27 +39,15 @@ import { OcrReading } from './ocr-reading';
 import { captureFeedEvent } from './telemetry';
 import { readingParagraphs, TableProse } from './reading-tables';
 
-type RequestState<T> =
-  | { kind: 'loading' }
-  | { kind: 'success'; data: T }
-  | { kind: 'error'; message: string }
-  | { kind: 'forbidden' }
-  | { kind: 'unauthorized' }
-  | { kind: 'not-found' };
-
 type DetailState =
-  | { kind: 'loading' }
+  | Exclude<ReadingRequestState<ArticleDetailResponse>, { kind: 'success' }>
   | {
       kind: 'success';
       data: ArticleDetailResponse;
       historical?: boolean;
       transitioningTo?: string | null;
-    }
-  | { kind: 'error'; message: string }
-  | { kind: 'forbidden' }
-  | { kind: 'unauthorized' }
-  | { kind: 'not-found' };
-type RevisionListState = RequestState<ArticleRevisionsResponse>;
+    };
+type RevisionListState = ReadingRequestState<ArticleRevisionsResponse>;
 type DetailPanel = null | 'history' | 'archive';
 type ReadingMode = 'text' | 'original';
 type ReadablePdfAttachment = Attachment & { url: string };
@@ -119,16 +109,6 @@ function requirementErrorLabel(error: string | null | undefined): string | null 
 
 function requirementTitle(requirement: RevisionRequirement): string {
   return requirement.name ?? requirement.filename ?? requirementKindLabel(requirement.kind);
-}
-
-function fromResult<T>(
-  result: Awaited<ReturnType<typeof requestJson<T>>>,
-): RequestState<T> {
-  if (result.ok) return { kind: 'success', data: result.data };
-  if (result.status === 403) return { kind: 'forbidden' };
-  if (result.status === 401) return { kind: 'unauthorized' };
-  if (result.status === 404) return { kind: 'not-found' };
-  return { kind: 'error', message: result.message };
 }
 
 function attachmentFilename(attachment: Attachment): string | null {
@@ -257,7 +237,7 @@ export function ArticleDetailPage() {
             setReadingMode(nextDocument.defaultMode);
           }
         }
-        const nextState = fromResult(result);
+        const nextState = readingRequestState(result);
         setState(nextState.kind === 'success'
           ? { ...nextState, historical: Boolean(selectedRevisionId), transitioningTo: undefined }
           : nextState);
@@ -291,7 +271,7 @@ export function ArticleDetailPage() {
     requestJson(`/api/articles/${encodeURIComponent(id)}/revisions`, parseArticleRevisions, {
       signal: controller.signal,
     }).then((result) => {
-      if (!controller.signal.aborted) setRevisionState(fromResult(result));
+      if (!controller.signal.aborted) setRevisionState(readingRequestState(result));
     });
     return () => controller.abort();
   }, [id, historyReloadKey]);

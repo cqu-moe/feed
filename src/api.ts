@@ -163,6 +163,22 @@ export type ApiResult<T> =
   | { ok: true; data: T }
   | { ok: false; status: number; message: string };
 
+export type ReadingRequestState<T> =
+  | { kind: 'loading' }
+  | { kind: 'success'; data: T }
+  | { kind: 'error'; message: string }
+  | { kind: 'forbidden' }
+  | { kind: 'unauthorized' }
+  | { kind: 'not-found' };
+
+export function readingRequestState<T>(result: ApiResult<T>): ReadingRequestState<T> {
+  if (result.ok) return { kind: 'success', data: result.data };
+  if (result.status === 401) return { kind: 'unauthorized' };
+  if (result.status === 403) return { kind: 'forbidden' };
+  if (result.status === 404) return { kind: 'not-found' };
+  return { kind: 'error', message: result.message };
+}
+
 function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
