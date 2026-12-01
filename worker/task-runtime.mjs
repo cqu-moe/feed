@@ -17,8 +17,7 @@ const terminalPlatformStates=new Set(['complete','errored','terminated']);
 const idPattern=/^[a-f0-9]{24}$/;
 
 export function createTaskRuntime(env,{now=()=>Date.now(),queue=env.FEED_JOBS,workflow,workflows}={}){
-  const maxAttempts=clampedInteger(env.MAX_TASK_ATTEMPTS,3,1,10);
-  const maxLaunchAttempts=clampedInteger(env.TASK_MAX_LAUNCH_ATTEMPTS,5,1,20);
+  const {maxAttempts,maxLaunchAttempts}=taskRetryPolicy(env);
   const launchReplayAfterMs=launchReplayWindow(env);
   const articleStatus=env.ARCHIVE_VERSIONS_ENABLED==='true'
     ?"COALESCE((SELECT CASE WHEN r.state='ready' THEN 'complete' ELSE 'partial' END FROM article_revisions r WHERE r.id=json_extract(a.result_json,'$.revisionId')),ar.status)"
@@ -366,6 +365,17 @@ export function createTaskRuntime(env,{now=()=>Date.now(),queue=env.FEED_JOBS,wo
   return runtime;
 }
 
+export function taskRetryPolicy(env){
+  const baseDelayMs=clampedInteger(env.TASK_RETRY_BASE_DELAY_MS,15*60*1000,60_000,24*60*60*1000);
+  const maxDelayMs=clampedInteger(env.TASK_RETRY_MAX_DELAY_MS,6*60*60*1000,baseDelayMs,7*24*60*60*1000);
+  return {
+    maxAttempts:clampedInteger(env.MAX_TASK_ATTEMPTS,3,1,10),
+    maxLaunchAttempts:clampedInteger(env.TASK_MAX_LAUNCH_ATTEMPTS,5,1,20),
+    baseDelayMs,
+    maxDelayMs,
+  };
+}
+
 export async function handleFeedJobs(batch,env,dependencies={}){
   const runtime=createTaskRuntime(env,dependencies);
   for(const message of batch.messages){
@@ -511,9 +521,7 @@ export async function finishOcrTask(env,taskId,attemptNo,result,now=()=>Date.now
 }
 
 async function finishTask(env,kind,taskId,attemptNo,result,now=()=>Date.now()){
-  const timestamp=now(),maxAttempts=clampedInteger(env.MAX_TASK_ATTEMPTS,3,1,10);
-  const baseDelayMs=clampedInteger(env.TASK_RETRY_BASE_DELAY_MS,15*60*1000,60_000,24*60*60*1000);
-  const maxDelayMs=clampedInteger(env.TASK_RETRY_MAX_DELAY_MS,6*60*60*1000,baseDelayMs,7*24*60*60*1000);
+  const timestamp=now(),{maxAttempts,baseDelayMs,maxDelayMs}=taskRetryPolicy(env);
   const retryFrom=kind==='backfill'?(await env.DB.prepare('SELECT backfill_retry_from FROM tasks WHERE id=?').bind(taskId).first())?.backfill_retry_from??1:1;
   let state='succeeded',errorCode=null,dueAt=timestamp;
   if((result.superseded&&kind==='backfill')||result.cancel){

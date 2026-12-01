@@ -7,3 +7,5 @@
 单条投递会把发送错误交回调用方，批量投递持久记下失败后可继续处理其他行。任务行与 outbox 在业务事务内创建，发送成功与消费确认分开。持久化 payload、来源身份、历史 Queue attempt 和旧的午夜调度事件均可按旧契约重放。
 
 来源、任务和 outbox 使用同一个 ValidationError。抛出错误的业务分支给出 HTTP 状态，管理入口据此响应。来源编辑冲突为 409，采集请求中的通知不存在为 404，停用的任务运行时为 503。
+
+运行诊断读取 task-runtime 的持久任务退避策略和 notification-mail 的邮件尝试上限。计算下次 attempt 的模块负责解释配置，诊断只映射公开字段。Workflow 内向源站重试的次数和等待由 runSiteTask 管理，一个 Workflow attempt 内可能多次访问源站。

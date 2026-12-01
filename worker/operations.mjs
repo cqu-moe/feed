@@ -1,6 +1,7 @@
 import {sendPersistedOutbox} from './outbox-dispatch.mjs';
 import {clampedInteger,cleanError} from './utils.mjs';
-import {requireCrawlRuntime} from './task-runtime.mjs';
+import {requireCrawlRuntime,taskRetryPolicy} from './task-runtime.mjs';
+import {mailAttemptLimit} from './notification-mail.mjs';
 import {admitDiscovery} from './backfill-control.mjs';
 import {isRecord} from '../shared/json-record.mjs';
 
@@ -322,13 +323,14 @@ export function createOperations(env,{now=()=>Date.now()}={}){
   }
 
   function configuration(){
+    const retry=taskRetryPolicy(env);
     return {
-      maxTaskAttempts:clampedInteger(env.MAX_TASK_ATTEMPTS,3,1,10),
-      maxLaunchAttempts:clampedInteger(env.TASK_MAX_LAUNCH_ATTEMPTS,5,1,20),
+      maxTaskAttempts:retry.maxAttempts,
+      maxLaunchAttempts:retry.maxLaunchAttempts,
       queueDeadLetterAfterMs,
-      taskRetryBaseDelayMs:clampedInteger(env.TASK_RETRY_BASE_DELAY_MS,15*60*1000,60*1000,24*60*60*1000),
-      taskRetryMaxDelayMs:clampedInteger(env.TASK_RETRY_MAX_DELAY_MS,6*60*60*1000,60*1000,7*24*60*60*1000),
-      maxMailAttempts:clampedInteger(env.MAX_MAIL_ATTEMPTS,20,1,100),
+      taskRetryBaseDelayMs:retry.baseDelayMs,
+      taskRetryMaxDelayMs:retry.maxDelayMs,
+      maxMailAttempts:mailAttemptLimit(env),
       maxPdfOcrPagesPerDay:clampedInteger(env.MAX_PDF_OCR_PAGES_PER_DAY,50,0,100000),
       maxPdfOcrPagesPerMonth:clampedInteger(env.MAX_PDF_OCR_PAGES_PER_MONTH,1000,0,1000000),
     };

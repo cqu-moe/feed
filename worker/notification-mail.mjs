@@ -11,12 +11,16 @@ const minute=60_000;
 const terminal=new Set(['accepted','delivered','bounced','complained','cancelled','rejected']);
 const safeCode=value=>/^[a-z0-9_]{1,80}$/.test(value??'')?value:'provider_unavailable';
 
+export function mailAttemptLimit(env){
+  return Math.max(1,Math.min(10,Number(env.MAX_MAIL_ATTEMPTS)||6));
+}
+
 // Notifications owns the delivery ledger; transport and provider adapters never claim items.
 export function createMail(env,{now=()=>Date.now(),provider=createResendProvider(env,{now}),lifecycle}={}){
   const notifications=createNotifications(env,{now});
   const enabled=()=>env.MAIL_ENABLED==='true';
   const limit=Math.max(1,Math.min(50,Number(env.MAIL_PREPARE_LIMIT)||20));
-  const maxAttempts=Math.max(1,Math.min(10,Number(env.MAX_MAIL_ATTEMPTS)||6));
+  const maxAttempts=mailAttemptLimit(env);
   const prepareDigests=createDigestCompiler(env,{now,assess:assessMany,savePrivate,gate});
 
   async function emitFinalized(id,state,{stage,error_code=null}={}){
