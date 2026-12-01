@@ -319,6 +319,7 @@ test('reading and search modules may not flow back into the routing layer, direc
     'worker/reading-tables.mjs': "import { archive } from './archive-api.mjs';\nexport const tables = () => archive;\n",
     'worker/storage.mjs': 'export const read = () => 1;\n',
   });
+  assert.deepEqual(indirectToArchiveApi.cycles, []);
   assert.equal(indirectToArchiveApi.layerViolations.length, 1, JSON.stringify(indirectToArchiveApi.layerViolations));
   assert.equal(indirectToArchiveApi.layerViolations[0].reason, 'worker/api.mjs imports worker/article-read-queries.mjs, which flows back into the routing layer: worker/article-read-queries.mjs -> worker/reading-tables.mjs -> worker/archive-api.mjs');
 
@@ -338,23 +339,4 @@ test('real production graph has no cycles or layer violations', () => {
   assert.equal(graph.layerViolations.length, 0, JSON.stringify(graph.layerViolations, null, 2));
   assert.equal(graph.cycles.length, 0, JSON.stringify(graph.cycles, null, 2));
   assert.equal(graph.ok, true);
-  // Reading and Bailian search must stay below the routing layer: no path from
-  // api.mjs or archive-api.mjs may come back to either of them.
-  const routing = new Set(['worker/api.mjs', 'worker/archive-api.mjs']);
-  const outgoing = new Map();
-  for (const edge of graph.edges) outgoing.set(edge.from, [...outgoing.get(edge.from) ?? [], edge.to]);
-  for (const route of routing) {
-    // Start below the route; routing-to-routing edges are legitimate.
-    const seen = new Set(routing);
-    const queue = [...outgoing.get(route) ?? []].filter(target => !routing.has(target));
-    for (let index = 0; index < queue.length; index++) {
-      for (const next of outgoing.get(queue[index]) ?? []) {
-        if (!seen.has(next)) {
-          assert.ok(!routing.has(next), `${route} reaches ${next} through production imports`);
-          seen.add(next);
-          queue.push(next);
-        }
-      }
-    }
-  }
 });
