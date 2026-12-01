@@ -113,6 +113,101 @@ test('Mistral OCR rejects responses larger than the transport bound before parsi
   });
 });
 
+test('Mistral OCR bounds streamed responses, cancels the reader, and keeps its own decode error policy', async () => {
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"model":"mistral-ocr-2512"'));
+      controller.enqueue(new Uint8Array(8 * 1024 * 1024));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await withFetch(async () => new Response(stream), async () => {
+    await assert.rejects(
+      () => mistralOcr(env, { bytes: pdf.buffer, pages: [0], model: 'mistral-ocr-2512' }),
+      /exceeds 8 MiB/,
+    );
+  });
+  assert.equal(cancelled, true);
+
+  // Unlike TextIn, Mistral decodes outside its JSON try/catch, so invalid UTF-8 surfaces unchanged.
+  await withFetch(async () => new Response(new Uint8Array([0xff, 0xfe])), async () => {
+    await assert.rejects(
+      () => mistralOcr(env, { bytes: pdf.buffer, pages: [0], model: 'mistral-ocr-2512' }),
+      error => error instanceof TypeError && !/invalid JSON/.test(error.message),
+    );
+  });
+
+  for (const body of ['not json', '{"a":1,}']) {
+    await withFetch(async () => new Response(body), async () => {
+      await assert.rejects(
+        () => mistralOcr(env, { bytes: pdf.buffer, pages: [0], model: 'mistral-ocr-2512' }),
+        /invalid JSON/,
+      );
+    });
+  }
+});
+
+test('Mistral OCR accepts ArrayBuffer and typed-array views with a provider-specific size error', async () => {
+  await withFetch(async () => Response.json(ocrResponse({ pages: [{ index: 0, markdown: 'view' }] })), async () => {
+    const padded = new Uint8Array(pdf.byteLength + 8);
+    padded.set(pdf, 4);
+    const view = padded.subarray(4, 4 + pdf.byteLength);
+    const result = await mistralOcr(env, { bytes: view, pages: [0], model: 'mistral-ocr-2512' });
+    assert.equal(result.pages[0].text, 'view');
+  });
+
+  await assert.rejects(
+    () => mistralOcr(env, { bytes: 'not bytes', pages: [0], model: 'mistral-ocr-2512' }),
+    /^Error: OCR bytes must be an ArrayBuffer or typed array$/,
+  );
+
+  const oversized = new Uint8Array(12 * 1024 * 1024 + 1);
+  oversized.set(pdf.subarray(0, 4));
+  await assert.rejects(
+    () => mistralOcr(env, { bytes: oversized, pages: [0], model: 'mistral-ocr-2512' }),
+    /exceeds 12 MiB/,
+  );
+  await assert.rejects(
+    () => mistralOcr(env, { bytes: new Uint8Array(), pages: [0], model: 'mistral-ocr-2512' }),
+    /PDF is empty/,
+  );
+});
+
+test('Mistral OCR Markdown plain text keeps table cells, unwraps links, strips emphasis and comments, and decodes entities', async () => {
+  const markdown = [
+    '# 标题',
+    '',
+    '> 引用 **粗体** *斜体* ~~删除~~ `代码`',
+    '',
+    '- 列表项 [链接](https://example.com/a) ![图片](img.png)',
+    '1. 有序项 <b>粗体</b> &lt;安全&gt; &amp; &#39;引号&#39; &#x4e2d;',
+    '<!-- 注释 -->',
+    '',
+    '| 甲 | 乙 |',
+    '| --- | --- |',
+    '| 1 | 2 |',
+  ].join('\n');
+  await withFetch(async () => Response.json(ocrResponse({ pages: [{ index: 0, markdown }] })), async () => {
+    const result = await mistralOcr(env, { bytes: pdf.buffer, pages: [0], model: 'mistral-ocr-2512' });
+    assert.equal(result.pages[0].markdown, markdown);
+    assert.equal(
+      result.pages[0].text,
+      '标题 引用 粗体 斜体 删除 代码 列表项 链接 有序项 粗体 <安全> & \'引号\' 中 甲 乙 1 2',
+    );
+  });
+});
+
+test('Mistral OCR preserves literal backslashes in plain text output', async () => {
+  const markdown = 'A \\| B \\\\ C \\\\| D';
+  await withFetch(async () => Response.json(ocrResponse({ pages: [{ index: 0, markdown }] })), async () => {
+    const result = await mistralOcr(env, { bytes: pdf.buffer, pages: [0], model: 'mistral-ocr-2512' });
+    assert.equal(result.pages[0].text, 'A \\ B \\\\ C \\\\ D');
+  });
+});
+
 test('OCR model catalogue contains the exact OCR 3 and OCR 4.1 identifiers and prices', () => {
   assert.deepEqual(OCR_MODELS, {
     'mistral-ocr-2512': { label: 'OCR 3', usdPerPage: 0.002 },

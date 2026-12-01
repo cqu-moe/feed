@@ -1,3 +1,5 @@
+import {markdownToPlainText,ocrBytes,readBoundedJson} from './ocr-provider-shared.mjs';
+
 export const TEXTIN_MODEL = 'textin-xparse-auto';
 export const TEXTIN_CACHE_VERSION = 'v1';
 
@@ -30,7 +32,7 @@ export async function textinOcr(env, {bytes, pages, onRawResponse, onRawBody}) {
   if (!env || typeof env.TEXTIN_APP_ID !== 'string' || !env.TEXTIN_APP_ID) throw new Error('TEXTIN_APP_ID is required');
   if (typeof env.TEXTIN_SECRET_CODE !== 'string' || !env.TEXTIN_SECRET_CODE) throw new Error('TEXTIN_SECRET_CODE is required');
 
-  const pdfBytes = asUint8Array(bytes);
+  const pdfBytes = ocrBytes(bytes, 'TextIn OCR');
   validatePdf(pdfBytes);
   const requestedPages = validatePages(pages);
   if (onRawResponse !== undefined && typeof onRawResponse !== 'function') {
@@ -52,7 +54,12 @@ export async function textinOcr(env, {bytes, pages, onRawResponse, onRawBody}) {
     redirect: 'manual',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  const payload = await readBoundedJson(response, onRawBody);
+  const payload = await readBoundedJson(response, {
+    maxBytes: MAX_RESPONSE_BYTES,
+    provider: 'TextIn OCR',
+    decode: decodeTextinJson,
+    onRawBody,
+  });
   if (onRawResponse !== undefined) {
     // Persist the paid response before interpretation; parsing may still fail after the provider charge.
     await onRawResponse(payload);
@@ -95,7 +102,7 @@ export function parseTextinResult(payload, {pages}) {
       else markdownParts.push(elementToMarkdown(element));
     }
     const markdown = markdownParts.filter(Boolean).join('\n\n');
-    return {index, markdown, text: markdownToPlainText(markdown)};
+    return {index, markdown, text: markdownToPlainText(markdown, {unescapeBackslashes: true})};
   });
 
   return {
@@ -139,60 +146,11 @@ function toPageRange(pages) {
   return ranges.join(',');
 }
 
-function asUint8Array(bytes) {
-  if (bytes instanceof Uint8Array) return bytes;
-  if (ArrayBuffer.isView(bytes)) return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
-  throw new Error('TextIn OCR bytes must be an ArrayBuffer or typed array');
-}
-
 function validatePdf(bytes) {
   if (bytes.byteLength === 0) throw new Error('TextIn OCR PDF is empty');
   if (bytes.byteLength > MAX_PDF_BYTES) throw new Error('TextIn OCR PDF exceeds 12 MiB');
   if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
     throw new Error('TextIn OCR input must start with %PDF');
-  }
-}
-
-async function readBoundedJson(response, onRawBody) {
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isSafeInteger(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
-    throw new Error('TextIn OCR response exceeds 24 MiB');
-  }
-  if (!response.body) throw new Error('TextIn OCR response has no body');
-
-  const reader = response.body.getReader();
-  const chunks = [];
-  let length = 0;
-  let completed = false;
-  try {
-    while (true) {
-      const {done, value} = await reader.read();
-      if (done) {
-        completed = true;
-        break;
-      }
-      if (!value?.length) continue;
-      length += value.length;
-      if (length > MAX_RESPONSE_BYTES) throw new Error('TextIn OCR response exceeds 24 MiB');
-      chunks.push(value);
-    }
-  } finally {
-    if (!completed) await reader.cancel().catch(() => {});
-  }
-
-  const encoded = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    encoded.set(chunk, offset);
-    offset += chunk.length;
-  }
-  // Preserve the original bounded bytes before UTF-8/JSON decoding as well as schema parsing.
-  if (onRawBody) await onRawBody(encoded);
-  try {
-    return JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(encoded));
-  } catch {
-    throw new Error('TextIn OCR returned invalid JSON');
   }
 }
 
@@ -203,6 +161,14 @@ function providerError(payload, httpStatus) {
   const error = new Error(`TextIn OCR failed: ${detail}`);
   if (code !== null) error.code = code;
   return error;
+}
+
+function decodeTextinJson(encoded) {
+  try {
+    return JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(encoded));
+  } catch {
+    throw new Error('TextIn OCR returned invalid JSON');
+  }
 }
 
 function validateReturnedPages(pages, requestedPages) {
@@ -327,43 +293,4 @@ function inlineText(value) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .trim();
-}
-
-function markdownToPlainText(value) {
-  return value
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/<\/?[A-Za-z][^>]*>/g, ' ')
-    .split('\n')
-    .map(line => {
-      if (/^\s*\|?[\s:|-]+\|?\s*$/.test(line)) return '';
-      return line
-        .replace(/^\s{0,3}```.*$/, '')
-        .replace(/^\s{0,3}#{1,6}\s+/, '')
-        .replace(/^\s*>\s?/, '')
-        .replace(/^\s*[-+*]\s+/, '')
-        .replace(/^\s*\d+[.)]\s+/, '');
-    })
-    .join('\n')
-    .replace(/\\([\\|])/g, '$1')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/(\*\*\*|\*\*|\*|___|__|_|~~)/g, ' ')
-    .replace(/\|/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => safeCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, decimal) => safeCodePoint(Number(decimal)))
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function safeCodePoint(codePoint) {
-  return Number.isSafeInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
-    ? String.fromCodePoint(codePoint)
-    : ' ';
 }
