@@ -271,6 +271,44 @@ test('a production-only plugin dependency is attributed to the browser module th
   assert.equal(edge(graph, 'src/main.ts', 'shared/format.mjs'), undefined);
 });
 
+test('HTML asset dependencies follow Vite for emitted, inlined and configured resources', async () => {
+  for (const directory of ['shared', 'worker']) {
+    const svg = label => `<svg xmlns="http://www.w3.org/2000/svg"><title>${label}</title></svg>`;
+    const root = createFixture({
+      'vite.config.mjs': "export default { html: { additionalAssetSources: { article: { srcAttributes: ['data-cover'] } } } };",
+      'index.html': [
+        '<!doctype html><html><head>',
+        `<link rel="icon" href="/${directory}/favicon.svg">`,
+        `<link rel="apple-touch-icon" href="./${directory}/touch.svg?inline">`,
+        `<meta property="og:image" content="/${directory}/preview.svg">`,
+        `<style>.cover { background-image: url('/${directory}/style.svg?inline') }</style>`,
+        '</head><body><a href="/worker/manual.svg?inline">Help</a><img vite-ignore src="/worker/manual.svg">',
+        `<article data-cover="./${directory}/cover.svg?size=s&amp;inline">Text</article>`,
+        '<img src="/worker/public.svg">',
+        `<img srcset="data:image/png;base64,AAAA 1x, /${directory}/large.svg 2x"></body></html>`,
+      ].join('\n'),
+      [`${directory}/favicon.svg`]: svg('emitted-icon'),
+      [`${directory}/touch.svg`]: svg('inline-icon'),
+      [`${directory}/preview.svg`]: svg('social-image'),
+      [`${directory}/large.svg`]: svg('responsive-image'),
+      [`${directory}/cover.svg`]: svg('custom-cover'),
+      [`${directory}/style.svg`]: svg('style-image'),
+      'worker/manual.svg': svg('navigation-only'),
+      'worker/public.svg': svg('shadowed-by-public'),
+      'public/worker/public.svg': svg('public-file'),
+    });
+    const { output } = await build({ root, logLevel: 'silent', build: { write: false } });
+    const html = output.find(asset => asset.fileName === 'index.html').source;
+    for (const label of ['inline-icon', 'responsive-image', 'social-image', 'custom-cover', 'style-image']) assert.ok(html.includes(label), label);
+    assert.match(html, /href="data:image\/svg\+xml/);
+    assert.ok(output.some(asset => asset.originalFileNames?.includes(`${directory}/favicon.svg`)));
+    const graph = await analyze(root);
+    assert.equal(graph.ok, directory === 'shared');
+    assert.deepEqual(graph.edges.filter(e => e.from === 'index.html').map(e => e.to),
+      ['cover', 'favicon', 'large', 'preview', 'style', 'touch'].map(name => `${directory}/${name}.svg`));
+  }
+});
+
 test('CSS imports follow the real stylesheet location and preserve each importing root', async () => {
   const files = {
     'src/main.ts': "import './site.css?inline';",
