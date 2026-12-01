@@ -2,7 +2,7 @@ import {sha} from './utils.mjs';
 import {createNotifications} from './notifications.mjs';
 import {createResendProvider} from './mail-provider-resend.mjs';
 import {createDigestCompiler} from './mail-digest.mjs';
-import {mailOutbox,mailProviderKey} from './mail-outbox.mjs';
+import {mailAttemptLimit,mailOutbox,mailProviderKey} from './mail-outbox.mjs';
 import {renderImmediateMail} from './mail-template.mjs';
 import {captureFeedWorkerEvent} from './telemetry.mjs';
 
@@ -10,11 +10,6 @@ const idPattern=/^[a-f0-9]{24}$/;
 const minute=60_000;
 const terminal=new Set(['accepted','delivered','bounced','complained','cancelled','rejected']);
 const safeCode=value=>/^[a-z0-9_]{1,80}$/.test(value??'')?value:'provider_unavailable';
-
-export function mailAttemptLimit(env){
-  // A whole-number ledger first reaches a fractional threshold on the next integer attempt.
-  return Math.ceil(Math.max(1,Math.min(10,Number(env.MAX_MAIL_ATTEMPTS)||6)));
-}
 
 // Notifications owns the delivery ledger; transport and provider adapters never claim items.
 export function createMail(env,{now=()=>Date.now(),provider=createResendProvider(env,{now}),lifecycle}={}){

@@ -8,4 +8,4 @@
 
 来源、任务和 outbox 使用同一个 ValidationError。抛出错误的业务分支给出 HTTP 状态，管理入口据此响应。来源编辑冲突为 409，采集请求中的通知不存在为 404，停用的任务运行时为 503。
 
-运行诊断读取 task-runtime 的持久任务退避策略和 notification-mail 的邮件尝试上限。计算下次 attempt 的模块负责解释配置，诊断只映射公开字段。Workflow 内向源站重试的次数和等待由 runSiteTask 管理，一个 Workflow attempt 内可能多次访问源站。
+运行诊断读取 task-runtime 的持久任务退避策略和 mail-outbox 的邮件尝试上限。邮件恢复与诊断共用同一个整数阈值，诊断可以直接读取该策略。Workflow 内向源站重试的次数和等待由 runSiteTask 管理，一个 Workflow attempt 内可能多次访问源站。

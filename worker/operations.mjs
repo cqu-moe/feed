@@ -1,7 +1,7 @@
 import {sendPersistedOutbox} from './outbox-dispatch.mjs';
 import {clampedInteger,cleanError} from './utils.mjs';
 import {requireCrawlRuntime,taskRetryPolicy} from './task-runtime.mjs';
-import {mailAttemptLimit} from './notification-mail.mjs';
+import {mailAttemptLimit} from './mail-outbox.mjs';
 import {admitDiscovery} from './backfill-control.mjs';
 import {isRecord} from '../shared/json-record.mjs';
 
