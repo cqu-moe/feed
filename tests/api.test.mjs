@@ -28,6 +28,39 @@ test('Chinese title/body search, source filtering and literal short queries',asy
     assert.equal(r.status,200);const result=await r.json();assert.deepEqual(result.articles.map(a=>a.id),expected);assert.equal(result.total,expected.length);
   }
 });
+test('legacy list keeps page clamping, search routing and filter error order',async()=>{
+  const list=async params=>{
+    const response=await mf.dispatchFetch('https://feed.test/api/articles?'+new URLSearchParams(params));
+    return {status:response.status,...await response.json()};
+  };
+  for(const [page,expected] of [['0',1],['-1',1],['2.9',2],['garbage',1],['501',500],['',1]]){
+    const result=await list({page});
+    assert.equal(result.page,expected);
+    assert.equal(result.pageSize,20);
+  }
+  const invalid=await list({from:'2026-13-01'});
+  assert.equal(invalid.status,400);assert.equal(invalid.error,'发布日期范围无效');
+  const unknown=await list({source:'missing'});
+  assert.equal(unknown.status,400);assert.equal(unknown.error,'未知来源');
+  const mismatch=await list({site:'jwc',source:'civil'});
+  assert.equal(mismatch.status,400);assert.equal(mismatch.error,'部门与栏目不匹配');
+  // Long queries are truncated to 100 code points before the 3+ character FTS branch runs.
+  assert.equal((await list({q:'优'.repeat(99)+'异'})).total,0);
+  assert.equal((await list({q:'优'.repeat(100)})).total,0);
+  assert.equal((await list({q:'优'.repeat(101)+'异生'})).status,200);
+  assert.equal((await list({q:'   '})).total,2);
+});
+test('legacy list falls back to article_search for long queries and to LIKE for short ones',async()=>{
+  const list=async q=>{
+    const response=await mf.dispatchFetch('https://feed.test/api/articles?'+new URLSearchParams({q}));
+    return response.json();
+  };
+  // A 3+ character query uses FTS MATCH over title and body_text.
+  assert.deepEqual((await list('优异生申请')).articles.map(row=>row.id),[id]);
+  assert.deepEqual((await list('研究生奖学金')).articles.map(row=>row.id),[second]);
+  // A short query uses LIKE over title and body_text, including literal % and _.
+  assert.deepEqual((await list('材料')).articles.map(row=>row.id),[second,id]);
+});
 test('PDF content supports bounded ranges, suffixes, HEAD and 416',async()=>{
   const path=`https://feed.test/api/files/${id}/attachment-1.pdf`;
   const r=await mf.dispatchFetch(path,{headers:{Range:'bytes=0-4'}});

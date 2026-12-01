@@ -4,7 +4,7 @@
 
 2026-12-01 从 `653fb78` 建立隔离分支。完整 `pnpm test` 在改动前通过 368 项，跳过 0 项。近期主线包含慢 PDF 提取、仅外链通知和附件历史。它们均属于回归范围。
 
-导入扫描在 Worker 中发现一个含 11 个模块的强连通分量：task-runtime、archive、collect、archive-capture、archive-versions、archive-ocr、browser-scrape、sources、discovery-journal、discovery、source-validation。关键反向路径来自浏览器完成交接时加载整个运行时、三种 Workflow 内重复领用 attempt、归档恢复调用调度和来源 URL 解析依赖栏目管理。CSS 与 JSON 同名资源是叶节点。
+导入扫描在 Worker 中发现一个含 11 个模块的强连通分量：task-runtime、archive、collect、archive-capture、archive-versions、archive-ocr、browser-scrape、sources、discovery-journal、discovery、source-validation。关键反向路径来自浏览器完成交接时加载整个运行时、归档 OCR 与平台 Workflow 装配互相依赖、归档恢复调用调度和来源 URL 解析依赖栏目管理。三个 Workflow 还各自实现了 attempt 领取。CSS 与 JSON 同名资源是叶节点。
 
 ## 任务池
 
@@ -26,3 +26,4 @@
 - **不可变对象地址**。五处生产定义归为 archive-objects 的一个函数，保留人工构造的历史键作为独立对照。暂存快照上的归档迁移、完整性、对象和索引回归通过 20 项，另验证了命名空间的唯一所有者。详见[决策](../adr/0001-archive-object-address.md)。
 - **来源、任务与 Workflow**。来源身份解析移出栏目管理，浏览器交接直接使用 outbox 模块；三个 Workflow 共用实例校验与领取，平台类从 OCR 领域实现迁出。定向任务、栏目与版本 Workflow 回归通过 143 项，包含同一 attempt 重放和过期 attempt 的反例。独立复审验证了单条投递失败后的批处理和历史身份。详见[决策](../adr/0002-task-workflow-ownership.md)。
 - **JSON 响应形状**。八个浏览器和 Worker 解析入口复用 shared/json-record 的对象判定及 TypeScript 类型收窄，字段、错误策略仍由各端点决定。对象/数组/原始值对照和读取、供应商接口回归通过。
+- **阅读查询**。版本列表、仅外链匹配、百炼候选复用通知卡片。HTTP 入口一次读取查询词、筛选条件和页码。旧库 FTS、本地短词、严格检索和历史版本由 12 项路由与归档回归覆盖。详情与文件继续使用原权限和 URL。详见[决策](../adr/0003-reading-contracts.md)。

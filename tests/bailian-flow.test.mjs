@@ -76,4 +76,14 @@ test('HTTP upload, file-level import and ranked Chinese searches round-trip thro
   fail=true;assert.equal((await query({q:'补考'})).status,503);
   assert.deepEqual((await query({q:'垦荒'})).articles.map(row=>row.id),[linked]);
   assert.equal((await query({from:'2026-02-02'})).total,1);
+  // Local pagination and strict provider query validation share the HTTP entry.
+  for(const [page,expected] of [['0',1],['-1',1],['2.9',2],['garbage',1],['501',500]]){
+    const result=await query({page});
+    assert.equal(result.page,expected);assert.equal(result.pageSize,20);
+  }
+  assert.equal((await query({q:'x'.repeat(101)})).status,400);
+  const order=await f.fetch('/api/articles?'+new URLSearchParams({from:'2026-13-01',source:'missing'}));
+  assert.equal(order.status,400);assert.equal((await order.json()).error,'发布日期范围无效');
+  const unknown=await f.fetch('/api/articles?'+new URLSearchParams({source:'missing'}));
+  assert.equal(unknown.status,400);assert.equal((await unknown.json()).error,'未知来源');
 });

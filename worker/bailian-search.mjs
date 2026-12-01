@@ -1,6 +1,6 @@
 import {createBailianClient} from './bailian-client.mjs';
 import {lookupSearchDocuments} from './bailian-sync.mjs';
-import {linkedTitleCards,relatedArticleCards} from './archive-api.mjs';
+import {linkedTitleCards,relatedArticleCards} from './article-read-queries.mjs';
 import {json} from './utils.mjs';
 
 const clean=text=>text.replace(/^#{1,6}\s+.*$/gm,'').replace(/\s+/gu,' ').trim();

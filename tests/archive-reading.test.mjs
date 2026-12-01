@@ -67,6 +67,11 @@ test(`queued OCR publishes readable content${failAfterOcrStore?' after a storage
     const search=await(await read('/api/articles?q='+encodeURIComponent('桥接验收名单'))).json();
     assert.equal(search.articles.length,1);
     assert.equal(search.articles[0].id,articleId);
+    for(const [page,expected] of [['0',1],['-1',1],['2.9',2],['garbage',1],['501',500]]){
+      const list=await(await read('/api/articles?page='+page)).json();
+      assert.equal(list.page,expected);assert.equal(list.pageSize,20);
+    }
+    assert.equal((await read('/api/articles?from=2026-13-01')).status,400);
     const filePath=exact.attachments[0].url;
     assert.ok(filePath.includes(`/revisions/${revisionId}/`));
     const file=await mf.dispatchFetch('https://feed.test'+filePath,{headers:{Cookie:cookie,Range:'bytes=0-7'}});
