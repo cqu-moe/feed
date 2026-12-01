@@ -1,3 +1,5 @@
+import { isRecord } from '../shared/json-record.mjs';
+
 const BASE_HOST_SUFFIX='.cn-beijing.maas.aliyuncs.com';
 const REQUEST_TIMEOUT_MS=15_000;
 const OSS_REQUEST_TIMEOUT_MS=60_000;
@@ -437,8 +439,4 @@ class BailianError extends Error{
     this.kind=kind;
     Object.assign(this,details);
   }
-}
-
-function isRecord(value){
-  return Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
 }

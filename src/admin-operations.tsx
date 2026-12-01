@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/json-record.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Alert, AlertDescription, AlertTitle, Button, PageState } from '@cqu-moe/ui';
@@ -115,10 +116,6 @@ const idLabels: Array<[keyof Identity, string]> = [
   ['messageId', '邮件'],
   ['deliveryId', '投递'],
 ];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function optionalId(value: unknown): BusinessId {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value) ? value : null;

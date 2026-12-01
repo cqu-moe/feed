@@ -1,3 +1,5 @@
+import { isRecord } from '../shared/json-record.mjs';
+
 const ERROR_CODES = new Set([
   "INVALID_REQUEST",
   "UNSUPPORTED_VERSION",
@@ -7,10 +9,6 @@ const ERROR_CODES = new Set([
   "AUTH_UNAVAILABLE",
   "AUTH_DATA_INVALID",
 ]);
-
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseSubscriptionLimit(value) {
   if (!isRecord(value)) return null;

@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/json-record.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, AlertDescription, AlertTitle, Button } from '@cqu-moe/ui';
 import { adminRequestMessage, requestJson } from './api';
@@ -9,11 +10,10 @@ type EventStatus = {
   matches: Array<{ subscriptionId: string; subscriptionName: string; eligibilityKind: string; reason: string; matchedAt: string }>;
   deliveries: Array<{ id: string; state: string; kind: string; suppressionReason: string | null }>;
 };
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 function parseEvents(value: unknown): EventSummary[] {
-  if (!record(value) || !Array.isArray(value.events)) throw new Error('通知匹配列表不完整。');
+  if (!isRecord(value) || !Array.isArray(value.events)) throw new Error('通知匹配列表不完整。');
   return value.events.map((row: unknown) => {
-    if (!record(row) || typeof row.id !== 'string' || !/^[a-f0-9]{24}$/.test(row.id)
+    if (!isRecord(row) || typeof row.id !== 'string' || !/^[a-f0-9]{24}$/.test(row.id)
       || typeof row.title !== 'string' || typeof row.kind !== 'string' || typeof row.readyAt !== 'string'
       || typeof row.historyOnly !== 'boolean' || !Number.isSafeInteger(row.matches) || !Number.isSafeInteger(row.deliveries)) {
       throw new Error('通知匹配列表不完整。');
@@ -22,23 +22,23 @@ function parseEvents(value: unknown): EventSummary[] {
   });
 }
 function parseStatus(value: unknown): EventStatus {
-  if (!record(value) || !Array.isArray(value.sources) || !Array.isArray(value.matches) || !Array.isArray(value.deliveries)) {
+  if (!isRecord(value) || !Array.isArray(value.sources) || !Array.isArray(value.matches) || !Array.isArray(value.deliveries)) {
     throw new Error('匹配详情不完整。');
   }
   for (const row of value.sources) {
-    if (!record(row) || typeof row.sourceId !== 'string' || typeof row.firstSeenAt !== 'string'
+    if (!isRecord(row) || typeof row.sourceId !== 'string' || typeof row.firstSeenAt !== 'string'
       || typeof row.datePrecision !== 'string' || !Number.isSafeInteger(row.correctionGeneration)
       || (row.publishedAt !== null && typeof row.publishedAt !== 'string')
       || (row.publishedDay !== null && typeof row.publishedDay !== 'string')) throw new Error('来源日期证据不完整。');
   }
   for (const row of value.matches) {
-    if (!record(row) || typeof row.subscriptionId !== 'string' || typeof row.subscriptionName !== 'string'
+    if (!isRecord(row) || typeof row.subscriptionId !== 'string' || typeof row.subscriptionName !== 'string'
       || typeof row.eligibilityKind !== 'string' || typeof row.reason !== 'string' || typeof row.matchedAt !== 'string') {
       throw new Error('订阅匹配原因不完整。');
     }
   }
   for (const row of value.deliveries) {
-    if (!record(row) || typeof row.id !== 'string' || typeof row.state !== 'string' || typeof row.kind !== 'string'
+    if (!isRecord(row) || typeof row.id !== 'string' || typeof row.state !== 'string' || typeof row.kind !== 'string'
       || (row.suppressionReason !== null && typeof row.suppressionReason !== 'string')) throw new Error('投递候选不完整。');
   }
   return value as EventStatus;

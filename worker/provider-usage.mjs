@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/json-record.mjs';
 import { bounded } from './utils.mjs';
 
 const TEXTIN_BALANCE_URL = 'https://api.textin.com/user/finance/balance';
@@ -130,10 +131,6 @@ function copyCount(target, source, field, missingFields, outputField = field, mi
 
 function textInResult(value, missingFields, unavailable, error) {
   return { value, missingFields, unavailable, error };
-}
-
-function isRecord(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 class UsageReadError extends Error {
