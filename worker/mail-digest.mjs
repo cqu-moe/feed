@@ -1,4 +1,5 @@
 import {sha} from './utils.mjs';
+import {mailOutbox,mailProviderKey} from './mail-outbox.mjs';
 import {renderDigestMail} from './mail-template.mjs';
 
 const day=86400_000;
@@ -55,9 +56,9 @@ export function createDigestCompiler(env,{now,assess,savePrivate,gate}){
       }
       const object=await savePrivate(JSON.stringify(payload));
       const recipientHash=await sha(payload.to.trim().toLowerCase());
-      const checked=gate(items.map(item=>item.assessment)),key=`feed-mail/${id}`;
-      const outboxId=(await sha(`mail:${id}:0`)).slice(0,24);
-      const message={v:1,type:'send-mail',outboxId,messageId:id};
+      const checked=gate(items.map(item=>item.assessment));
+      const {outboxId,dedupeKey,payloadJson}=await mailOutbox(id,0);
+      const key=mailProviderKey(id);
       const token=crypto.randomUUID(),memberIds=JSON.stringify(items.map(item=>item.delivery.id));
       const windowGate='EXISTS(SELECT 1 FROM mail_digest_windows WHERE owner_sub=? AND window_end=? AND claim_token=?)';
       const windowArgs=[window.owner_sub,window.window_end,token];
@@ -80,7 +81,7 @@ export function createDigestCompiler(env,{now,assess,savePrivate,gate}){
         env.DB.prepare(`INSERT INTO outbox(id,topic,dedupe_key,payload_json,available_at,created_at,updated_at)
           SELECT ?,'feed-mail',?,?,?,?,? WHERE ${windowGate} AND EXISTS(SELECT 1 FROM mail_messages WHERE id=?)
           ON CONFLICT(topic,dedupe_key) DO NOTHING`)
-          .bind(outboxId,`send-mail:${id}:0`,JSON.stringify(message),at,at,at,...windowArgs,id),
+          .bind(outboxId,dedupeKey,payloadJson,at,at,at,...windowArgs,id),
         env.DB.prepare(`UPDATE user_deliveries SET state='pending',claimed_message_id=NULL WHERE claimed_message_id=?
           AND NOT EXISTS(SELECT 1 FROM mail_messages WHERE id=?)`).bind(id,id),
         env.DB.prepare(`UPDATE mail_digest_windows SET cursor=?,next_chunk=next_chunk+1,state=?,updated_at=?

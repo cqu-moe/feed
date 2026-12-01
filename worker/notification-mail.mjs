@@ -2,6 +2,7 @@ import {sha} from './utils.mjs';
 import {createNotifications} from './notifications.mjs';
 import {createResendProvider} from './mail-provider-resend.mjs';
 import {createDigestCompiler} from './mail-digest.mjs';
+import {mailOutbox,mailProviderKey} from './mail-outbox.mjs';
 import {renderImmediateMail} from './mail-template.mjs';
 import {captureFeedWorkerEvent} from './telemetry.mjs';
 
@@ -108,8 +109,9 @@ export function createMail(env,{now=()=>Date.now(),provider=createResendProvider
         manageUrl:`${origin.origin}/subscriptions`,productUrl:origin.origin,messageId:id});
       const object=await savePrivate(JSON.stringify(payload));
       const recipientHash=await sha(payload.to.trim().toLowerCase());
-      const checked=gate(assessment),key=`feed-mail/${id}`,outboxId=(await sha(`mail:${id}:0`)).slice(0,24);
-      const message={v:1,type:'send-mail',outboxId,messageId:id};
+      const checked=gate(assessment);
+      const {outboxId,dedupeKey,payloadJson}=await mailOutbox(id,0);
+      const key=mailProviderKey(id);
       const result=await env.DB.batch([
         env.DB.prepare(`UPDATE user_deliveries SET state='claimed',delivery_kind='immediate',claimed_message_id=?,suppression_reason=NULL,updated_at=?
           WHERE id=? AND state='pending' AND backlog_at IS NULL AND ${checked.sql}
@@ -122,7 +124,7 @@ export function createMail(env,{now=()=>Date.now(),provider=createResendProvider
           SELECT ?,id,event_id,0 FROM user_deliveries WHERE id=? AND claimed_message_id=?`).bind(id,delivery.id,id),
         env.DB.prepare(`INSERT INTO outbox(id,topic,dedupe_key,payload_json,available_at,created_at,updated_at)
           SELECT ?,'feed-mail',?,?,?,?,? WHERE EXISTS(SELECT 1 FROM mail_messages WHERE id=?)`)
-          .bind(outboxId,`send-mail:${id}:0`,JSON.stringify(message),at,at,at,id),
+          .bind(outboxId,dedupeKey,payloadJson,at,at,at,id),
       ]);
       prepared+=Number(result[0].meta.changes>0);
     }
@@ -291,7 +293,8 @@ export function createMail(env,{now=()=>Date.now(),provider=createResendProvider
       AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)
       ORDER BY updated_at,id LIMIT ?`).bind(now(),now(),limit).all();
     for(const row of rows.results){
-      const outboxId=(await sha(`mail:${row.id}:${row.attempts}`)).slice(0,24),at=now();
+      const {outboxId,dedupeKey,payloadJson}=await mailOutbox(row.id,row.attempts);
+      const at=now();
       // Queue retries are finite, but Cron must also stop resurrecting a poison message.
       // Dispatch attempts survive failures that happen before the provider lease can be acquired.
       const stopped=await env.DB.batch([
@@ -317,7 +320,7 @@ export function createMail(env,{now=()=>Date.now(),provider=createResendProvider
           AND state IN ('prepared','deferred','submitting','submission_unknown') AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?))
         ON CONFLICT(topic,dedupe_key) DO UPDATE SET state='queued',available_at=excluded.available_at,updated_at=excluded.updated_at
         WHERE outbox.attempts<?`)
-        .bind(outboxId,`send-mail:${row.id}:${row.attempts}`,JSON.stringify({v:1,type:'send-mail',outboxId,messageId:row.id}),at,at,at,row.id,row.attempts,at,at,maxAttempts).run();
+        .bind(outboxId,dedupeKey,payloadJson,at,at,at,row.id,row.attempts,at,at,maxAttempts).run();
     }
     return {...prepared,digests:digests.prepared,recovered:rows.results.length};
   }
