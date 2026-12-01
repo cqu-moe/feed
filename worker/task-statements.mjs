@@ -1,5 +1,7 @@
 import {sha} from './utils.mjs';
 
+export class ValidationError extends Error{}
+
 export function launchDedupeKey(taskId,attempt){
   return `start:${taskId}:a${attempt}`;
 }

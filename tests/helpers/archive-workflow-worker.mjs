@@ -1,4 +1,4 @@
-import {ArchiveOcrWorkflow} from '../../worker/archive-ocr.mjs';
+import {ArchiveOcrWorkflow} from '../../worker/archive-ocr-workflow.mjs';
 import {CaptureWorkflow} from '../../worker/capture-workflow.mjs';
 import {DiscoveryWorkflow} from '../../worker/discovery-workflow.mjs';
 import {createTaskRuntime,handleFeedJobs} from '../../worker/task-runtime.mjs';

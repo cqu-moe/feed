@@ -1,5 +1,5 @@
 import {sendPersistedOutbox} from './outbox-dispatch.mjs';
-import {cleanError} from './utils.mjs';
+import {clampedInteger,cleanError} from './utils.mjs';
 import {requireCrawlRuntime} from './task-runtime.mjs';
 import {admitDiscovery} from './backfill-control.mjs';
 
@@ -13,13 +13,13 @@ export function createOperations(env,{now=()=>Date.now()}={}){
     const value=now();
     return value instanceof Date?value.getTime():value;
   };
-  const limit=boundedInteger(env.OPERATIONS_DIAGNOSTIC_LIMIT,20,1,100);
-  const queueDeadLetterAfterMs=boundedDuration(env.QUEUE_DEAD_LETTER_AFTER_MS,15*60*1000,60*1000,7*24*60*60*1000);
+  const limit=clampedInteger(env.OPERATIONS_DIAGNOSTIC_LIMIT,20,1,100);
+  const queueDeadLetterAfterMs=clampedInteger(env.QUEUE_DEAD_LETTER_AFTER_MS,15*60*1000,60*1000,7*24*60*60*1000);
   const cache=new Map();
 
   return {
     async diagnostics({requestedLimit=limit}={}){
-      const pageSize=boundedInteger(requestedLimit,limit,1,100),at=timestamp();
+      const pageSize=clampedInteger(requestedLimit,limit,1,100),at=timestamp();
       const [queues,tasks,requirements,messages,metrics]=await Promise.all([
         deadLetters(pageSize,at),
         taskDiagnostics(pageSize,at),
@@ -322,14 +322,14 @@ export function createOperations(env,{now=()=>Date.now()}={}){
 
   function configuration(){
     return {
-      maxTaskAttempts:boundedInteger(env.MAX_TASK_ATTEMPTS,3,1,10),
-      maxLaunchAttempts:boundedInteger(env.TASK_MAX_LAUNCH_ATTEMPTS,5,1,20),
+      maxTaskAttempts:clampedInteger(env.MAX_TASK_ATTEMPTS,3,1,10),
+      maxLaunchAttempts:clampedInteger(env.TASK_MAX_LAUNCH_ATTEMPTS,5,1,20),
       queueDeadLetterAfterMs,
-      taskRetryBaseDelayMs:boundedDuration(env.TASK_RETRY_BASE_DELAY_MS,15*60*1000,60*1000,24*60*60*1000),
-      taskRetryMaxDelayMs:boundedDuration(env.TASK_RETRY_MAX_DELAY_MS,6*60*60*1000,60*1000,7*24*60*60*1000),
-      maxMailAttempts:boundedInteger(env.MAX_MAIL_ATTEMPTS,20,1,100),
-      maxPdfOcrPagesPerDay:boundedInteger(env.MAX_PDF_OCR_PAGES_PER_DAY,50,0,100000),
-      maxPdfOcrPagesPerMonth:boundedInteger(env.MAX_PDF_OCR_PAGES_PER_MONTH,1000,0,1000000),
+      taskRetryBaseDelayMs:clampedInteger(env.TASK_RETRY_BASE_DELAY_MS,15*60*1000,60*1000,24*60*60*1000),
+      taskRetryMaxDelayMs:clampedInteger(env.TASK_RETRY_MAX_DELAY_MS,6*60*60*1000,60*1000,7*24*60*60*1000),
+      maxMailAttempts:clampedInteger(env.MAX_MAIL_ATTEMPTS,20,1,100),
+      maxPdfOcrPagesPerDay:clampedInteger(env.MAX_PDF_OCR_PAGES_PER_DAY,50,0,100000),
+      maxPdfOcrPagesPerMonth:clampedInteger(env.MAX_PDF_OCR_PAGES_PER_MONTH,1000,0,1000000),
     };
   }
 
@@ -393,14 +393,4 @@ function number(value){
 
 function numberOrNull(value){
   return Number.isFinite(value)?value:null;
-}
-
-function boundedInteger(value,fallback,min,max){
-  const n=Number(value);
-  return Number.isSafeInteger(n)?Math.min(max,Math.max(min,n)):fallback;
-}
-
-function boundedDuration(value,fallback,min,max){
-  const n=Number(value);
-  return Number.isSafeInteger(n)?Math.min(max,Math.max(min,n)):fallback;
 }

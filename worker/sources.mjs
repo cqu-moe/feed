@@ -1,3 +1,4 @@
+import {parseHttpsUrl} from './source-url.mjs';
 import {scheduledDiscoveryAtSql} from './source-schedule.mjs';
 import {backfillEnabledSql,readBackfillControl} from './backfill-control.mjs';
 import staticSources from './sources.json';
@@ -6,11 +7,10 @@ import {verifySource} from './source-validation.mjs';
 import {verifySiteExecution} from './site-scheduler.mjs';
 import {launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
 import {articleSourceAssociationStatements} from './notifications.mjs';
-import {articleId,cleanError,cutoffDate,sha} from './utils.mjs';
+import {articleId,clampedInteger,cleanError,cutoffDate,sha,validationError} from './utils.mjs';
 
 const sourceSelect=`SELECT s.*,${scheduledDiscoveryAtSql()} AS scheduled_discovery_at,st.name AS site_name,st.origin AS site_origin,st.enabled AS site_enabled
   FROM sources s JOIN sites st ON st.id=s.site_id`;
-const trackingParameters=[/^utm_/i,/^fbclid$/i,/^gclid$/i,/^spm$/i];
 
 export function createSources(env,{now=()=>Date.now(),scrape}={}){
   const timestamp=()=>{const value=now();return value instanceof Date?value.getTime():value;};
@@ -49,7 +49,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
     },
     async createSite({name,origin,requestId}){
       if(!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId??''))throw validationError('requestId must contain 8-100 URI-safe characters');
-      const parsed=parseOrigin(origin),title=requiredText(name,'name',80);
+      const parsed=parseHttpsUrl(origin,'origin'),title=requiredText(name,'name',80);
       const id=(await sha(`site-create:${requestId}`)).slice(0,24),at=timestamp();
       const commandHash=await sha(JSON.stringify({name:title,origin:parsed.origin}));
       await env.DB.prepare(`INSERT INTO sites(id,name,origin,create_command_hash,enabled,created_at,updated_at)
@@ -79,12 +79,12 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
       try{
         const rows=await env.DB.prepare(`SELECT source_id,COUNT(*) AS n FROM article_sources GROUP BY source_id`).all();
         const counts=new Map(rows.results.map(row=>[row.source_id,row.n]));
-        return sources.map(source=>({...source,backfill:{...source.backfill,defaultWindowDays:boundedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650)},articleCount:counts.get(source.id)??0}));
+        return sources.map(source=>({...source,backfill:{...source.backfill,defaultWindowDays:clampedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650)},articleCount:counts.get(source.id)??0}));
       }catch(error){
         if(!/no such table/i.test(String(error)))throw error;
         const rows=await env.DB.prepare('SELECT source_id,COUNT(*) AS n FROM articles GROUP BY source_id').all();
         const counts=new Map(rows.results.map(row=>[row.source_id,row.n]));
-        return sources.map(source=>({...source,backfill:{...source.backfill,defaultWindowDays:boundedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650)},articleCount:counts.get(source.id)??0}));
+        return sources.map(source=>({...source,backfill:{...source.backfill,defaultWindowDays:clampedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650)},articleCount:counts.get(source.id)??0}));
       }
     },
     async createSource(command){
@@ -108,7 +108,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
       const source=await this.find(id);
       if(!source)return null;
       const rows=await env.DB.prepare('SELECT COUNT(*) AS n FROM article_sources WHERE source_id=?').bind(id).first();
-      return {...source,backfill:{...source.backfill,defaultWindowDays:boundedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650)},articleCount:rows.n};
+      return {...source,backfill:{...source.backfill,defaultWindowDays:clampedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650)},articleCount:rows.n};
     },
     async discoveries(id){
       const rows=await env.DB.prepare(`SELECT article_id AS articleId,source_id AS sourceId,
@@ -200,12 +200,12 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
           :null};
       }
       const at=timestamp(),windowDays=command.windowDays??source.backfill.windowDays
-        ??boundedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650);
+        ??clampedInteger(env.DEFAULT_BACKFILL_WINDOW_DAYS,365,1,3650);
       const runId=(await sha(`backfill-run:${id}:${source.configVersion}:${command.requestId}`)).slice(0,16);
       const windowEnd=localDay(at,source.timezone);
       const windowStart=new Date(Date.parse(windowEnd+'T00:00:00Z')-windowDays*86400000).toISOString().slice(0,10);
       const checkpoint={nextUrls:sourceStartUrls(source),visited:[]};
-      const maxPages=boundedInteger(env.MAX_BACKFILL_PAGES_PER_RUN,100,1,1000);
+      const maxPages=clampedInteger(env.MAX_BACKFILL_PAGES_PER_RUN,100,1,1000);
       const snapshot={...source,backfill:{...source.backfill,state:'running',windowDays,windowStart,windowEnd,runId}};
       const built=await backfillTaskStatements(env,snapshot,{
         page:1,checkpoint,runId,windowStart,windowEnd,
@@ -290,7 +290,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
 
     async scheduleDue({limit=100,scheduledTime}={}){
       if(env.CRAWL_ENABLED!=='true'||env.TASK_RUNTIME_ENABLED!=='true'||env.SOURCE_MANAGEMENT_ENABLED!=='true')return {scheduled:[]};
-      const at=timestamp(),size=boundedInteger(limit,100,1,100);
+      const at=timestamp(),size=clampedInteger(limit,100,1,100);
       const scheduledHour=scheduledTime===undefined?null:Math.floor(scheduledTime/3_600_000)*3_600_000;
       const cutoff=scheduledHour??at;
       const rows=await env.DB.prepare(`${sourceSelect}
@@ -426,7 +426,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
         });
         statements.push(...association.statements);
       }
-      const continuation=!isBackfill&&nextPageUrls.length&&page<boundedInteger(env.MAX_DISCOVERY_PAGES_PER_RUN,2,1,10);
+      const continuation=!isBackfill&&nextPageUrls.length&&page<clampedInteger(env.MAX_DISCOVERY_PAGES_PER_RUN,2,1,10);
       if(!isBackfill){
         const control=await liveSourceControl(env,source.id,source.configVersion);
         if(control)return control;
@@ -650,28 +650,6 @@ async function parseUpdate({name,enabled}){
   return values;
 }
 
-export function canonicalUrl(value){
-  const url=parseHttpsUrl(value,'url');
-  url.hash='';
-  for(const key of [...url.searchParams.keys()]){
-    if(trackingParameters.some(pattern=>pattern.test(key)))url.searchParams.delete(key);
-  }
-  return url;
-}
-
-export function parseOrigin(value){
-  const url=parseHttpsUrl(value,'origin');
-  if(url.pathname!=='/'||url.search)return Object.assign(new URL(url.origin),{});
-  return new URL(url.origin);
-}
-
-function parseHttpsUrl(value,field){
-  if(typeof value!=='string'||value.length>2000)throw validationError(`${field} must be an HTTPS URL`);
-  let url;try{url=new URL(value);}catch{throw validationError(`${field} must be an HTTPS URL`);}
-  if(url.protocol!=='https:'||url.username||url.password||!url.hostname.includes('.'))throw validationError(`${field} must be an HTTPS URL`);
-  return url;
-}
-
 function requiredText(value,field,max){
   if(typeof value!=='string'||!value.trim()||value.trim().length>max)throw validationError(`${field} is required`);
   return value.trim();
@@ -685,11 +663,6 @@ function safeJson(value,fallback){
   try{return JSON.parse(value)??fallback;}catch{return fallback;}
 }
 
-function boundedInteger(value,fallback,min,max){
-  const n=Number(value);
-  return Number.isSafeInteger(n)?Math.min(max,Math.max(min,n)):fallback;
-}
-
 function localDay(value,timezone){
   try{
     return new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'})
@@ -698,5 +671,3 @@ function localDay(value,timezone){
     return new Date(value).toISOString().slice(0,10);
   }
 }
-
-export function validationError(message){const error=new Error(message);error.name='ValidationError';return error;}

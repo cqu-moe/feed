@@ -4,10 +4,9 @@ import {articlePageOptions} from './page-action.mjs';
 import {issueGrant} from './bridge.mjs';
 import {scrape} from './browser-scrape.mjs';
 import {discoverList} from './discovery.mjs';
-import {canonicalUrl} from './sources.mjs';
-import {articleId,fileKind,sha,cleanError} from './utils.mjs';
+import {articleId,fileKind,sha,cleanError,validationError} from './utils.mjs';
 import {Buffer} from 'node:buffer';
-import {articleNavigationUrl} from './source-url.mjs';
+import {articleNavigationUrl,canonicalUrl} from './source-url.mjs';
 
 export async function verifySource(env,sources,sourceId,{source,taskId,attemptNo,scrape:scrapeDependency=scrape,siteAdmission}){
   const current=await sources.find(sourceId);
@@ -98,4 +97,3 @@ async function collectEvidence(env,source,scrapeDependency,siteAdmission){
 }
 
 function today(){return new Date().toISOString().slice(0,10);}
-function validationError(message){const error=new Error(message);error.name='ValidationError';return error;}

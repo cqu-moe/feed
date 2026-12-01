@@ -9,7 +9,7 @@ import {subscriptionsRoute} from './subscriptions.mjs';
 import {rssRoute} from './rss.mjs';
 import {createMail} from './notification-mail.mjs';
 import {json,encoder,cleanError} from './utils.mjs';
-import {createArchive} from './archive.mjs';
+import {resumePdfOcr} from './pdf-ocr.mjs';
 import {createSources} from './sources.mjs';
 import {createTaskRuntime,handleFeedJobs} from './task-runtime.mjs';
 import {launchOutboxId} from './task-statements.mjs';
@@ -19,15 +19,15 @@ export {FeedIngest} from './workflow.mjs';
 export {PdfOcrWorkflow} from './pdf-ocr.mjs';
 export {CaptureWorkflow} from './capture-workflow.mjs';
 export {DiscoveryWorkflow} from './discovery-workflow.mjs';
-export {ArchiveOcrWorkflow} from './archive-ocr.mjs';
+export {ArchiveOcrWorkflow} from './archive-ocr-workflow.mjs';
 export {FeedBrowser} from '../crawler/worker.mjs';
 
 export default {
   async scheduled(controller,env,ctx){
-    const sources=createSources(env),archive=createArchive(env);
+    const sources=createSources(env);
     const jobs=[];
     if(controller.cron==='0 0 * * *'){
-      jobs.push(archive.resumeExtract());
+      jobs.push(env.ARCHIVE_VERSIONS_ENABLED==='true'?createTaskRuntime(env).recover():resumePdfOcr(env));
     }
     if(controller.cron==='0 * * * *'&&env.TASK_RUNTIME_ENABLED==='true'){
       jobs.push((async()=>{

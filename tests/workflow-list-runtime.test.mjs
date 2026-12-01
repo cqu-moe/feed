@@ -302,3 +302,26 @@ function testDb(sqlite){
     catch(error){sqlite.exec('ROLLBACK');throw error;}
   }};
 }
+
+test('one persisted Workflow attempt owns the mark-running step through replay', async t => {
+  const { markWorkflowRunning, readWorkflowAttempt } = await import('../worker/workflow-attempt.mjs');
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  for (const name of ['0001_feed.sql', '0005_task_runtime.sql']) {
+    sqlite.exec(await readFile(`migrations/${name}`, 'utf8'));
+  }
+  const id = '111111111111111111111111';
+  const instanceId = `task-${id}-a2`;
+  sqlite.prepare("INSERT INTO tasks(id,kind,business_key,state,attempt_no,due_at,created_at,updated_at) VALUES (?,'ocr','key','starting',2,0,0,0)").run(id);
+  sqlite.prepare("INSERT INTO task_attempts(task_id,attempt_no,workflow_instance_id,state) VALUES (?,2,?,'starting')").run(id, instanceId);
+  const env = { DB: testDb(sqlite) };
+  const step = { do(name, work) { assert.equal(name, 'mark-running'); return work(); } };
+
+  assert.throws(() => readWorkflowAttempt({ payload: { taskId: id, attempt: 1 }, instanceId }, 'OCR'), /Invalid OCR task identity/);
+  assert.equal(await markWorkflowRunning(env, step, id, 1), false);
+  assert.equal(sqlite.prepare('SELECT state FROM tasks').get().state, 'starting');
+  const { taskId, attempt } = readWorkflowAttempt({ payload: { taskId: id, attempt: 2 }, instanceId }, 'OCR');
+  assert.equal(await markWorkflowRunning(env, step, taskId, attempt), true);
+  assert.equal(await markWorkflowRunning(env, step, taskId, attempt), true);
+  assert.equal(sqlite.prepare('SELECT state FROM task_attempts').get().state, 'running');
+});

@@ -5,8 +5,6 @@ import {aggregateOcrProjection,applyOcrEntries,validateOcrProjection} from './ar
 import {cachedPdfText,reservePages} from './ocr-cache.mjs';
 import {archiveObjectKey,storeTextObject} from './archive-objects.mjs';
 import {launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
-import {WorkflowEntrypoint} from 'cloudflare:workers';
-import {createTaskRuntime,failOcrTask,finishOcrTask} from './task-runtime.mjs';
 import {sha} from './utils.mjs';
 
 export const OCR_PROCESSOR='textin-ocr';
@@ -371,35 +369,4 @@ async function readOutputObject(env,key){
   if(!hashPattern.test(output?.inputHash??'')||!Array.isArray(output.pages)||!output.pages.length)
     throw new Error('Current projection OCR identity is invalid');
   return output;
-}
-
-export class ArchiveOcrWorkflow extends WorkflowEntrypoint{
-  async run(event,step){
-    const taskId=event.payload?.taskId,attempt=event.payload?.attempt;
-    if(!idPattern.test(taskId??'')||!Number.isSafeInteger(attempt)||attempt<1
-      ||event.instanceId!==`task-${taskId}-a${attempt}`)throw new Error('Invalid OCR task identity');
-    try{
-      const claimed=await step.do('mark-running',async()=>{
-        const result=await this.env.DB.batch([
-          this.env.DB.prepare(`UPDATE tasks SET state='running',updated_at=?
-            WHERE id=? AND attempt_no=? AND state IN ('starting','running')
-            AND EXISTS(SELECT 1 FROM task_attempts WHERE task_id=? AND attempt_no=? AND workflow_instance_id=?) RETURNING id`)
-            .bind(Date.now(),taskId,attempt,taskId,attempt,event.instanceId),
-          this.env.DB.prepare(`UPDATE task_attempts SET state='running' WHERE task_id=? AND attempt_no=?
-            AND workflow_instance_id=? AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND attempt_no=? AND state='running')`)
-            .bind(taskId,attempt,event.instanceId,taskId,attempt),
-        ]);
-        return result[0].results.length>0;
-      });
-      if(!claimed)return {superseded:true};
-      const result=await step.do('extract',{retries:{limit:0,delay:'30 seconds'},timeout:'10 minutes'},
-        ()=>processOcrTask(this.env,taskId,attempt));
-      await step.do('finish',()=>finishOcrTask(this.env,taskId,attempt,result));
-      await createTaskRuntime(this.env).dispatchDueOutbox().catch(()=>{});
-      return result;
-    }catch(error){
-      await failOcrTask(this.env,taskId,attempt,error);
-      throw error;
-    }
-  }
 }

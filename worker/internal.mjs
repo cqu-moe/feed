@@ -1,10 +1,11 @@
+import {ValidationError} from './task-statements.mjs';
 import {createMail} from './notification-mail.mjs';
 import {Buffer} from 'node:buffer';
-import {json} from './utils.mjs';
+import {json,validationError} from './utils.mjs';
 import {adminAuthorizationError} from './auth.mjs';
 import {createArchive} from './archive.mjs';
 import {createSources} from './sources.mjs';
-import {createTaskRuntime,ValidationError,requireCrawlRuntime} from './task-runtime.mjs';
+import {createTaskRuntime,requireCrawlRuntime} from './task-runtime.mjs';
 import {repairPdfText} from './pdf-text.mjs';
 import {createNotifications} from './notifications.mjs';
 import {createArchiveMigration,MigrationConflictError,MigrationNotFoundError,MigrationValidationError} from './archive-migration.mjs';
@@ -318,16 +319,14 @@ export async function internalRoute(request,env,ctx){
 
 async function readJson(request){
   const bytes=new Uint8Array(await request.arrayBuffer());
-  if(bytes.byteLength>65536)throw validationJsonError('JSON body too large');
-  try{return JSON.parse(new TextDecoder().decode(bytes));}catch{throw validationJsonError('Invalid JSON');}
+  if(bytes.byteLength>65536)throw validationError('JSON body too large');
+  try{return JSON.parse(new TextDecoder().decode(bytes));}catch{throw validationError('Invalid JSON');}
 }
 
 function validationResponse(error){
   if(error?.name==='ValidationError'||error?.name==='NotificationError')return json({error:error.message},error.status??400);
   throw error;
 }
-
-function validationJsonError(message){const error=new Error(message);error.name='ValidationError';return error;}
 
 function operationsResponse(error){
   if(error instanceof OperationsError||error instanceof ValidationError||error?.name==='ValidationError')

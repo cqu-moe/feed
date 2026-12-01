@@ -109,7 +109,7 @@ async function fixture({failAfterOcrStore=false}={}){
     import {loadSearchNotice} from './worker/bailian-projection.mjs';
     import worker from './worker/index.mjs';
     import {CaptureWorkflow} from './worker/capture-workflow.mjs';
-    import {ArchiveOcrWorkflow} from './worker/archive-ocr.mjs';
+    import {ArchiveOcrWorkflow} from './worker/archive-ocr-workflow.mjs';
     const instances=new Map(),active=[];
     let providerReturned=false,faultArmed=false,faultInjected=false;
     const step={async do(_name,options,fn){

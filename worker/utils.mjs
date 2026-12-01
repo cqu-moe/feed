@@ -65,3 +65,14 @@ export async function reserveBudget(env, kind, limit) {
   if (!row) throw new Error(`${kind} daily budget reached (${limit})`);
   return row.used;
 }
+
+export function validationError(message){
+  const error=new Error(message);
+  error.name='ValidationError';
+  return error;
+}
+
+export function clampedInteger(value,fallback,min,max){
+  const number=Number(value);
+  return Number.isSafeInteger(number)?Math.min(max,Math.max(min,number)):fallback;
+}

@@ -1,7 +1,7 @@
 import {scrape} from './browser-scrape.mjs';
 import {isExplicitlyEmptyList} from '../crawler/list-state.mjs';
 import {normalizedDate} from './utils.mjs';
-import {canonicalUrl} from './sources.mjs';
+import {canonicalUrl} from './source-url.mjs';
 
 function listPage(input,isExplicitlyEmptyList) {
   const date=text=>{

@@ -153,7 +153,8 @@ test('concurrent formal and MVP jobs share the paid-request lease and cache',asy
 
 async function fixture({credentials=true,pdf=mixedPdf()}={}){
   const bundle=await build({stdin:{contents:`
-    import {ArchiveOcrWorkflow,ocrTaskStatements,withOcrIdentity} from './worker/archive-ocr.mjs';
+    import {ArchiveOcrWorkflow} from './worker/archive-ocr-workflow.mjs';
+    import {ocrTaskStatements,withOcrIdentity} from './worker/archive-ocr.mjs';
     import {PdfOcrWorkflow,enqueuePdfOcr} from './worker/pdf-ocr.mjs';
     let calls=[],mode='normal',release;
     globalThis.fetch=async(url,options)=>{

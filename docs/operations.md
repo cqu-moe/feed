@@ -40,7 +40,7 @@
 | `TASK_RETRY_MAX_DELAY_MS` | `21600000` | 本地指数退避上限；不缩短供应商 Retry-After，超过 24 小时的供应商等待要求保持 blocked |
 | `QUEUE_DEAD_LETTER_AFTER_MS` | `900000` | 业务 outbox 被运营诊断列为可人工重放的最小等待窗口 |
 | `OPERATIONS_DIAGNOSTIC_LIMIT` | `20` | 每类诊断与管理界面单次展示上限，实际会限制在 1–100 |
-| `PDF_OCR_ENABLED` | `true` | 自动入队与每日补偿；不禁止显式 admin 对比任务 |
+| `PDF_OCR_ENABLED` | `true` | MVP 自动入队；显式 admin 对比任务另行控制。当前 wrangler 配置按五分钟恢复版本化任务，旧版午夜补偿入口只在收到相应 Cron 事件时运行 |
 | `PDF_OCR_MODEL` | `textin-xparse-auto` | 固定文档 OCR 模型 |
 | `MAX_PDF_OCR_PAGES_PER_DAY` | `0` | 不设应用日页数上限，保留预留页数账本 |
 | `MAX_PDF_OCR_PAGES_PER_MONTH` | `0` | 不设应用月页数上限，保留预留页数账本 |
