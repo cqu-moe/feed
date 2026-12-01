@@ -5,6 +5,9 @@ const publishedDay="NULLIF(COALESCE(r.published_at,observed.published_at,a.publi
 const storedTitle='COALESCE(m.title,observed.title,a.title)';
 const title=readingTitleSql(storedTitle,'a.title','COALESCE(r.observed_at,observed.observed_at)');
 export const articlePageSize=20;
+// Related cards are the ranked candidate pool that provider order is resolved against before
+// the response is cut to one page. Linked titles fill that page directly.
+export const relatedCandidateLimit=100;
 
 function readingTitleClauses(query){
   const clauses=[],bindings=[];
@@ -24,43 +27,52 @@ function readingTitleClauses(query){
   return {clauses,bindings};
 }
 
-async function articleCards(env,clauses,bindings,page,includeCount){
-  const from=`FROM articles a JOIN sources s ON s.id=a.source_id LEFT JOIN article_read_models m ON m.article_id=a.id
-    LEFT JOIN article_revisions r ON r.id=m.revision_id
-    LEFT JOIN article_revisions observed ON observed.id=a.latest_observed_revision_id`;
+function cardSource(clauses){
   const where=clauses.length?' WHERE '+clauses.join(' AND '):'';
-  const count=includeCount?await env.DB.prepare(`SELECT COUNT(*) AS n ${from}${where}`).bind(...bindings).first():null;
+  return `FROM articles a JOIN sources s ON s.id=a.source_id LEFT JOIN article_read_models m ON m.article_id=a.id
+    LEFT JOIN article_revisions r ON r.id=m.revision_id
+    LEFT JOIN article_revisions observed ON observed.id=a.latest_observed_revision_id${where}`;
+}
+
+async function articleCards(env,clauses,bindings,limit,offset=0){
   const rows=await env.DB.prepare(`SELECT a.id,${title} AS title,a.source_id AS sourceId,s.name AS sourceName,a.url,
     ${publishedDay} AS publishedAt,a.captured_at AS capturedAt,
     COALESCE(r.observed_at,observed.observed_at) AS revisionObservedAt,
     CASE WHEN m.revision_id IS NOT NULL THEN 'complete' WHEN observed.id IS NOT NULL THEN 'partial' ELSE a.status END AS status,
     CASE WHEN m.revision_id IS NULL AND observed.id IS NULL THEN a.attachment_count ELSE (SELECT COUNT(*) FROM revision_requirements q
       WHERE q.revision_id=COALESCE(m.revision_id,observed.id) AND q.kind IN ('attachment','body_pdf')) END AS attachmentCount,
-    COALESCE(m.summary,a.excerpt) AS excerpt ${from}${where} ORDER BY publishedAt DESC,a.id LIMIT ? OFFSET ?`)
-    .bind(...bindings,includeCount?articlePageSize:100,(page-1)*articlePageSize).all();
-  return {articles:rows.results.map(({revisionObservedAt,...row})=>({...row,capturedAt:revisionObservedAt===null?row.capturedAt:new Date(revisionObservedAt).toISOString()})),total:count?.n??rows.results.length,page,pageSize:articlePageSize};
+    COALESCE(m.summary,a.excerpt) AS excerpt
+    ${cardSource(clauses)} ORDER BY publishedAt DESC,a.id LIMIT ? OFFSET ?`)
+    .bind(...bindings,limit,offset).all();
+  return rows.results.map(({revisionObservedAt,...row})=>({...row,capturedAt:revisionObservedAt===null?row.capturedAt:new Date(revisionObservedAt).toISOString()}));
+}
+
+function cardFilters(env,filters){
+  return noticeWhere(filters,publishedDay,env.SOURCE_MANAGEMENT_ENABLED==='true');
 }
 
 export async function linkedTitleCards(env,filters,query){
-  const {clauses,bindings}=noticeWhere(filters,publishedDay,env.SOURCE_MANAGEMENT_ENABLED==='true');
+  const {clauses,bindings}=cardFilters(env,filters);
   clauses.push("a.status='linked' AND instr(lower(a.title),lower(?))>0");
   bindings.push(query);
-  return (await articleCards(env,clauses,bindings,1,false)).articles;
+  return articleCards(env,clauses,bindings,articlePageSize);
 }
 
 // The archive list and related search must present the same title/date/reading identity.
 export async function relatedArticleCards(env,filters,ids){
   if(!ids.length)return [];
-  const {clauses,bindings}=noticeWhere(filters,publishedDay,env.SOURCE_MANAGEMENT_ENABLED==='true');
+  const {clauses,bindings}=cardFilters(env,filters);
   clauses.push('a.id IN (SELECT value FROM json_each(?))');
   bindings.push(JSON.stringify(ids));
   clauses.push("(m.revision_id IS NOT NULL OR (observed.id IS NULL AND a.status='complete'))");
-  return (await articleCards(env,clauses,bindings,1,false)).articles;
+  return articleCards(env,clauses,bindings,relatedCandidateLimit);
 }
 
 export async function versionedList(env,filters,query,page){
-  const {clauses,bindings}=noticeWhere(filters,publishedDay,env.SOURCE_MANAGEMENT_ENABLED==='true');
+  const {clauses,bindings}=cardFilters(env,filters);
   const search=readingTitleClauses(query);
   clauses.push(...search.clauses);bindings.push(...search.bindings);
-  return articleCards(env,clauses,bindings,page,true);
+  const count=await env.DB.prepare(`SELECT COUNT(*) AS n ${cardSource(clauses)}`).bind(...bindings).first();
+  const articles=await articleCards(env,clauses,bindings,articlePageSize,(page-1)*articlePageSize);
+  return {articles,total:count.n,page,pageSize:articlePageSize};
 }

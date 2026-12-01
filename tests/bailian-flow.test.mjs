@@ -76,6 +76,15 @@ test('HTTP upload, file-level import and ranked Chinese searches round-trip thro
   fail=true;assert.equal((await query({q:'补考'})).status,503);
   assert.deepEqual((await query({q:'垦荒'})).articles.map(row=>row.id),[linked]);
   assert.equal((await query({from:'2026-02-02'})).total,1);
+  // More linked titles than one page: the envelope reports one page and the provider is skipped.
+  // The SQL bound itself is observed in article-read-queries.test.mjs.
+  await f.db.batch(Array.from({length:25},(_,i)=>f.db.prepare(`INSERT INTO articles(id,source_id,url,title,published_at,discovered_at,status,body_text)
+    VALUES (?,'jwc',?,?,'2025-12-01','2025-01-01','linked','')`).bind((0x100+i).toString(16).padStart(24,'0'),'https://school.test/l'+i,'垦荒计划第 '+i+' 期')));
+  const before=queries.length;
+  const paged=await query({q:'垦荒'});
+  assert.equal(paged.articles.length,20);assert.equal(paged.total,20);assert.equal(paged.pageSize,20);
+  assert.equal(new Set(paged.articles.map(row=>row.id)).size,20);
+  assert.equal(queries.length,before,'a full page of linked titles skips the provider');
   // Local pagination and strict provider query validation share the HTTP entry.
   for(const [page,expected] of [['0',1],['-1',1],['2.9',2],['garbage',1],['501',500]]){
     const result=await query({page});
