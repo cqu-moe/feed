@@ -316,6 +316,37 @@ test('diagnostics report the retry cap applied to a deferred task in the same de
   }finally{await mf.dispose();}
 });
 
+test('OCR diagnostics preserve exact limits and isolate invalid fields without blocking other diagnostics',async()=>{
+  const cases=[
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'100001',MAX_PDF_OCR_PAGES_PER_MONTH:'1000001'},
+      limits:{maxPdfOcrPagesPerDay:100001,maxPdfOcrPagesPerMonth:1000001}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'0',MAX_PDF_OCR_PAGES_PER_MONTH:'0'},
+      limits:{maxPdfOcrPagesPerDay:0,maxPdfOcrPagesPerMonth:0}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'7',MAX_PDF_OCR_PAGES_PER_MONTH:'-1'},
+      limits:{maxPdfOcrPagesPerDay:7,maxPdfOcrPagesPerMonth:null}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'',MAX_PDF_OCR_PAGES_PER_MONTH:'11'},
+      limits:{maxPdfOcrPagesPerDay:null,maxPdfOcrPagesPerMonth:11}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'1.5',MAX_PDF_OCR_PAGES_PER_MONTH:'x'},
+      limits:{maxPdfOcrPagesPerDay:null,maxPdfOcrPagesPerMonth:null}},
+    {bindings:{},limits:{maxPdfOcrPagesPerDay:50,maxPdfOcrPagesPerMonth:1000}},
+  ];
+  for(const item of cases){
+    const {mf,admin}=await fixture({bindings:item.bindings});
+    try{
+      const response=await mf.dispatchFetch('https://feed.test/internal/operations/diagnostics',{headers:admin.headers});
+      assert.equal(response.status,200,JSON.stringify(item.bindings));
+      const body=await response.json();
+      assert.deepEqual({
+        maxPdfOcrPagesPerDay:body.configuration.maxPdfOcrPagesPerDay,
+        maxPdfOcrPagesPerMonth:body.configuration.maxPdfOcrPagesPerMonth,
+      },item.limits,JSON.stringify(item.bindings));
+      assert.equal(body.configuration.maxTaskAttempts,3);
+      assert.equal(body.metrics.paidOcrPages,5);
+      assert.equal(body.queues.length,3);
+    }finally{await mf.dispose();}
+  }
+});
+
 test('operations OCR metrics follow the current UTC budget period without rewriting it',async()=>{
   const {mf,db,admin}=await fixture();
   const diagnostics=async()=>{

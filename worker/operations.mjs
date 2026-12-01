@@ -4,6 +4,7 @@ import {requireCrawlRuntime,taskRetryPolicy} from './task-runtime.mjs';
 import {mailAttemptLimit} from './mail-outbox.mjs';
 import {admitDiscovery} from './backfill-control.mjs';
 import {isRecord} from '../shared/json-record.mjs';
+import {pdfOcrPagesPerDay,pdfOcrPagesPerMonth} from './ocr-budget.mjs';
 
 const idPattern=/^[a-f0-9]{24}$/;
 const topics=['feed-jobs','feed-events','feed-mail'];
@@ -331,8 +332,8 @@ export function createOperations(env,{now=()=>Date.now()}={}){
       taskRetryBaseDelayMs:retry.baseDelayMs,
       taskRetryMaxDelayMs:retry.maxDelayMs,
       maxMailAttempts:mailAttemptLimit(env),
-      maxPdfOcrPagesPerDay:clampedInteger(env.MAX_PDF_OCR_PAGES_PER_DAY,50,0,100000),
-      maxPdfOcrPagesPerMonth:clampedInteger(env.MAX_PDF_OCR_PAGES_PER_MONTH,1000,0,1000000),
+      maxPdfOcrPagesPerDay:configuredLimit(()=>pdfOcrPagesPerDay(env)),
+      maxPdfOcrPagesPerMonth:configuredLimit(()=>pdfOcrPagesPerMonth(env)),
     };
   }
 
@@ -396,4 +397,9 @@ function number(value){
 
 function numberOrNull(value){
   return Number.isFinite(value)?value:null;
+}
+
+// Diagnostics report the limit reservation applies, or null for invalid configuration.
+function configuredLimit(read){
+  try{return read();}catch{return null;}
 }

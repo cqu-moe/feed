@@ -32,7 +32,7 @@ flowchart LR
 | 栏目接入与调度 | `createSources`、`source-validation`、`backfill-control`、`site-scheduler` | 管理命令维护 sites/sources，发现写 article_sources、历史游标及后续任务。调度把栏目配置冻结到任务。动态来源默认从 D1 读，静态兼容清单和用于接入的目录各有调用方。 |
 | 执行、重试与恢复 | `task-runtime` 的 startJob/recover，`workflow-attempt` 领取，`task-statements` 构造 launch outbox，`outbox-dispatch` 发送 | 任务、attempt、消息和执行结果分别持久化。队列消费者核对持久身份。栏目、采集和匹配需要与自己的业务写入一起提交任务进度，见下方写入边界。 |
 | 采集与版本 | `createArchive().captureTask`、`collect`、`archive-capture`、`archive-versions`、`reconcileRevision` | 原件在 R2，D1 artifact_objects、article_revisions、revision_requirements 记录对应关系。最近观测和最近完整版本可不同；完整性通过后才更新可读模型和事件。archive-migration 管理旧档升级和重跑。 |
-| PDF 与 OCR | `pdf-text` 读取文字层，`ocr-cache` 获取或预留已付费的派生结果，`archive-ocr` 处理版本要求，`pdf-ocr` 服务旧任务 | pdf_ocr_jobs/calls/budget/usage 与 derived_outputs 持有识别身份、请求和页预算。TextIn 用于当前流程，Mistral 有历史结果和显式调用。OCR 输出可重建，原 PDF 保留。 |
+| PDF 与 OCR | `pdf-text` 读取文字层，`ocr-cache` 管理付费请求和缓存，`ocr-budget` 校验额度并预留页数，`archive-ocr` 处理版本要求，`pdf-ocr` 服务旧任务 | pdf_ocr_jobs/calls/budget/usage 与 derived_outputs 持有识别身份、请求和页预算。TextIn 用于当前流程，Mistral 有历史结果和显式调用。OCR 输出可重建，原 PDF 保留。 |
 | 阅读、附件和搜索 | `apiRoute` 解析列表输入，`article-read-queries` 提供卡片，`archiveRoute` 读取版本详情与文件，`storage` 输出字节 | D1 变更经 `runBailianSync` 同步索引，`bailianSearch` 将结果关联到本地通知。列表、仅外链、旧档、历史版本的可读条件分别有契约。 |
 | 订阅与 RSS | `createSubscriptions` 写配置，`subscription-read` 读展示及运行投影，`computeSubscriptionRuntime` 排名，`rssRoute` 处理私有订阅 | 软删除、RSS 凭据轮换与生效时间随订阅命令写入。运行集合结合实时权益计算。RSS 会在条件响应前检查访问，ETag 使用订阅目标 ID 和公开事件投影。 |
 | 更新提醒与邮件 | `createNotifications`、`createMail`、`createDigestCompiler`、`mail-provider-resend` | 内容事件和栏目关联触发匹配。notification_matches、user_deliveries、mail_messages/items/digest_windows 分别记录命中、用户占用、固定信件和摘要窗口。发送与重放复用持久身份。 |
@@ -54,7 +54,7 @@ flowchart LR
 | `articles`、`attachments`、`article_search`、`runs`、`usage`、`ocr_slots` | 采集保存通知身份及旧档，FTS 由触发器维护。内部状态入口仍读历史 runs。桥接的上传用量、识别次数和运行 slot 有独立额度及幂等含义。 |
 | `artifact_objects`、`capture_observations`、`article_revisions`、`revision_requirements`、`derived_outputs`、`article_read_models`、`article_read_search` | 采集与旧档迁移按不可变 R2 内容建立身份。版本完整性核对通过才发布可读投影，FTS 跟随投影变更。先到的新观测可以仍在组装，历史版本继续可读。 |
 | `archive_migration_runs`、`archive_migration_articles`、`archive_recheck_cursor` | 迁移记录逐通知比较与恢复。archive-recheck 使用到期时间、文章和 generation 推进巡检游标。 |
-| `pdf_ocr_jobs`、`pdf_ocr_calls`、`pdf_ocr_budget`、`pdf_ocr_usage` | 旧 PDF 工作流维护作业，ocr-cache 维护付费请求、日/月预留和实际处理页数。供应商余额、D1 支出和 R2 派生字节是不同读数。 |
+| `pdf_ocr_jobs`、`pdf_ocr_calls`、`pdf_ocr_budget`、`pdf_ocr_usage` | 旧 PDF 工作流维护作业，ocr-cache 记录付费请求和实际处理页数。ocr-budget 将日/月额度与对应的用量预留记录一起写入 D1。供应商余额、D1 支出和 R2 派生字节是不同读数。 |
 | `content_events`、`event_sources`、`event_source_corrections`、`notification_matches` | 版本就绪发布内容事件，发现与对账附上来源证据。通知匹配使用最近的日期更正生成命中，RSS 读取允许公开的事件字段。 |
 | `feed_accounts`、`subscriptions`、`subscription_sources`、`subscription_requests`、`subscription_commands` | 订阅写入方负责本地数量、配置版本、来源生效区间与同一请求的重放。可选数量和权益仍取自 Auth。 |
 | `user_deliveries`、`mail_messages`、`mail_items`、`mail_digest_windows` | 通知匹配建立候选。即时邮件按单个候选取得占用，摘要按窗口和游标领取一批，消息固定后发送器按租约记回执。摘要尚未建信时释放占用，与撤销已建信件时恢复待发的前提不同。 |

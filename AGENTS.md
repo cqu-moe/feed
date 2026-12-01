@@ -11,7 +11,7 @@
 - `worker/page-action.mjs`、`bridge*.mjs`：按站 Container 源站浏览器与临时 OCR/上传桥接。保留 origin、HMAC、有效期、文件签名和额度校验。
 - `worker/auth.mjs`：独立 BFF 会话。阅读 API、R2 文件、截图、快照实时检查 `feed.access`；`/internal/*` 管理 API 复用会话并实时检查 Auth 的 `feed.admin`，写请求校验 Feed Origin，无共享 token 回退。
 - `worker/storage.mjs`：受保护文件流、Range 和静态快照。只给已保存的 PDF 嵌入自托管 PDF.js 阅读框；源站脚本与表单提交保持禁用。
-- `worker/archive-ocr.mjs`、`pdf-ocr.mjs`、`ocr-cache.mjs`、`textin-ocr.mjs`：TextIn PDF OCR、MVP 缓存复用、请求记录和页数预算。见 `docs/pdf-ocr-design.md`；真实对比见 `docs/ocr-comparison.md`。识别输出为派生内容，不覆盖原 PDF。
+- PDF OCR 的版本入口在 `worker/archive-ocr.mjs`，旧任务在 `pdf-ocr.mjs`。付费请求与缓存复用见 `ocr-cache.mjs`，页数额度与预留见 `ocr-budget.mjs`，TextIn 适配器见 `textin-ocr.mjs`。设计和真实对比分别见 `docs/pdf-ocr-design.md` 和 `docs/ocr-comparison.md`。原 PDF 与识别结果分开保存。
 - `src/`：CQU Moe Design 1.1.0 阅读界面。先读 `node_modules/@cqu-moe/ui/dist/START-HERE.md`；基础组件来自 `@cqu-moe/ui`，样式使用语义变量，不覆盖 `.ds-*` 内部实现。
 
 采集不能依赖本机浏览器。不得提交 `.private/`、`.dev.vars`、OAuth 凭据或会话数据。R2 原始产物保留，派生文本可重建；不要把验证码 HTML 当成功附件。

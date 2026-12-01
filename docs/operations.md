@@ -193,6 +193,10 @@ pnpm exec wrangler d1 migrations apply cqu-feed-mvp --local
 
 诊断的 `configuration` 给出持久任务和邮件实际采用的重试参数。例如将任务基础延迟设为 900000 毫秒、最大延迟设为 60000 毫秒时，诊断显示生效的最大延迟为 900000 毫秒。单条任务的下次到期时间还会考虑源站的 Retry-After。邮件按整次计数，`MAX_MAIL_ATTEMPTS=2.1` 或 `2.5` 都在第 3 次达到上限，诊断也显示 3。
 
+`maxPdfOcrPagesPerDay` 与 `maxPdfOcrPagesPerMonth` 和 OCR 预留使用相同的解析与默认值：未配置时分别为 50 和 1000，`0` 表示不设应用上限，配置的整数按原值返回。字段无效时该字段返回 `null`，其他字段与诊断继续可用；预留会拒绝同一配置，不写入预留或用量。
+
+`worker/ocr-budget.mjs` 独占 PDF OCR 页预算的默认值、环境变量读取和 `pdf_ocr_budget`/`pdf_ocr_usage` 账本写入；`ocr-cache` 与 `archive-ocr` 的付费预留都经它执行。预算行、额度判定和日/月两条用量记录在同一个 D1 batch 内提交：用量写失败时整批回滚，同一页可直接重试；额度不足时不写用量，也不推进周期计数。
+
 Worker 内没有列出 Cloudflare DLQ 原消息的 API。运营诊断以持久 outbox 与 `outbox_receipts` 为审查来源：超过 `QUEUE_DEAD_LETTER_AFTER_MS` 仍未 processed 的 sent 消息、或有失败回执的消息，按对应业务队列展示为候选；人工重放会把同一 JSON payload 发回原业务 Queue，消费者继续用 outbox/task/message 幂等身份去重。Cloudflare DLQ 中的原消息仍按平台保留策略存在，云端 DLQ 存量与告警属于 T17 隔离验收。
 
 人工重放先在 D1 原子占用新的等待窗口；并发或窗口内再次点击返回 409。诊断暂时隐藏窗口内候选。Queue 响应丢失或发送前进程退出也保留该窗口，到期后才可再次按原身份重放。消费者写入的 processed 回执和首次 processed 时间不会被迟到的 replay 或失败回执覆盖。
