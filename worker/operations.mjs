@@ -1,7 +1,10 @@
 import {sendPersistedOutbox} from './outbox-dispatch.mjs';
-import {cleanError} from './utils.mjs';
-import {requireCrawlRuntime} from './task-runtime.mjs';
+import {clampedInteger,cleanError} from './utils.mjs';
+import {requireCrawlRuntime,taskRetryPolicy} from './task-runtime.mjs';
+import {mailAttemptLimit} from './mail-outbox.mjs';
 import {admitDiscovery} from './backfill-control.mjs';
+import {isRecord} from '../shared/json-record.mjs';
+import {pdfOcrPagesPerDay,pdfOcrPagesPerMonth} from './ocr-budget.mjs';
 
 const idPattern=/^[a-f0-9]{24}$/;
 const topics=['feed-jobs','feed-events','feed-mail'];
@@ -13,13 +16,13 @@ export function createOperations(env,{now=()=>Date.now()}={}){
     const value=now();
     return value instanceof Date?value.getTime():value;
   };
-  const limit=boundedInteger(env.OPERATIONS_DIAGNOSTIC_LIMIT,20,1,100);
-  const queueDeadLetterAfterMs=boundedDuration(env.QUEUE_DEAD_LETTER_AFTER_MS,15*60*1000,60*1000,7*24*60*60*1000);
+  const limit=clampedInteger(env.OPERATIONS_DIAGNOSTIC_LIMIT,20,1,100);
+  const queueDeadLetterAfterMs=clampedInteger(env.QUEUE_DEAD_LETTER_AFTER_MS,15*60*1000,60*1000,7*24*60*60*1000);
   const cache=new Map();
 
   return {
     async diagnostics({requestedLimit=limit}={}){
-      const pageSize=boundedInteger(requestedLimit,limit,1,100),at=timestamp();
+      const pageSize=clampedInteger(requestedLimit,limit,1,100),at=timestamp();
       const [queues,tasks,requirements,messages,metrics]=await Promise.all([
         deadLetters(pageSize,at),
         taskDiagnostics(pageSize,at),
@@ -321,15 +324,16 @@ export function createOperations(env,{now=()=>Date.now()}={}){
   }
 
   function configuration(){
+    const retry=taskRetryPolicy(env);
     return {
-      maxTaskAttempts:boundedInteger(env.MAX_TASK_ATTEMPTS,3,1,10),
-      maxLaunchAttempts:boundedInteger(env.TASK_MAX_LAUNCH_ATTEMPTS,5,1,20),
+      maxTaskAttempts:retry.maxAttempts,
+      maxLaunchAttempts:retry.maxLaunchAttempts,
       queueDeadLetterAfterMs,
-      taskRetryBaseDelayMs:boundedDuration(env.TASK_RETRY_BASE_DELAY_MS,15*60*1000,60*1000,24*60*60*1000),
-      taskRetryMaxDelayMs:boundedDuration(env.TASK_RETRY_MAX_DELAY_MS,6*60*60*1000,60*1000,7*24*60*60*1000),
-      maxMailAttempts:boundedInteger(env.MAX_MAIL_ATTEMPTS,20,1,100),
-      maxPdfOcrPagesPerDay:boundedInteger(env.MAX_PDF_OCR_PAGES_PER_DAY,50,0,100000),
-      maxPdfOcrPagesPerMonth:boundedInteger(env.MAX_PDF_OCR_PAGES_PER_MONTH,1000,0,1000000),
+      taskRetryBaseDelayMs:retry.baseDelayMs,
+      taskRetryMaxDelayMs:retry.maxDelayMs,
+      maxMailAttempts:mailAttemptLimit(env),
+      maxPdfOcrPagesPerDay:configuredLimit(()=>pdfOcrPagesPerDay(env)),
+      maxPdfOcrPagesPerMonth:configuredLimit(()=>pdfOcrPagesPerMonth(env)),
     };
   }
 
@@ -357,7 +361,7 @@ function taskKind(row){
 }
 
 function validateReplay(input){
-  if(!input||typeof input!=='object'||Array.isArray(input)
+  if(!isRecord(input)
     ||Object.keys(input).some(key=>!['outboxId','topic'].includes(key))
     ||!idPattern.test(input.outboxId??'')||!topics.includes(input.topic))
     throw operationsError('outboxId and a known topic are required');
@@ -370,7 +374,7 @@ function operationsError(message,status=400){
 function parseIdentity(value){
   try{
     const payload=JSON.parse(value);
-    return payload&&typeof payload==='object'&&!Array.isArray(payload)?payload:null;
+    return isRecord(payload)?payload:null;
   }catch{return null;}
 }
 
@@ -395,12 +399,7 @@ function numberOrNull(value){
   return Number.isFinite(value)?value:null;
 }
 
-function boundedInteger(value,fallback,min,max){
-  const n=Number(value);
-  return Number.isSafeInteger(n)?Math.min(max,Math.max(min,n)):fallback;
-}
-
-function boundedDuration(value,fallback,min,max){
-  const n=Number(value);
-  return Number.isSafeInteger(n)?Math.min(max,Math.max(min,n)):fallback;
+// Diagnostics report the limit reservation applies, or null for invalid configuration.
+function configuredLimit(read){
+  try{return read();}catch{return null;}
 }

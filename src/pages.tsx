@@ -10,6 +10,8 @@ import {
 import {
   parseSources,
   requestJson,
+  readingRequestState,
+  type ReadingRequestState,
   type Session,
   type SessionAccount,
   type AvailableSessionAccount,
@@ -26,25 +28,7 @@ import {
 import { FeedLanding } from './landing';
 import { SourceDirectory } from './source-directory';
 
-type RequestState<T> =
-  | { kind: 'loading' }
-  | { kind: 'success'; data: T }
-  | { kind: 'error'; message: string }
-  | { kind: 'forbidden' }
-  | { kind: 'unauthorized' }
-  | { kind: 'not-found' };
-
-type SourceState = RequestState<Source[]>;
-
-function fromResult<T>(
-  result: Awaited<ReturnType<typeof requestJson<T>>>,
-): RequestState<T> {
-  if (result.ok) return { kind: 'success', data: result.data };
-  if (result.status === 403) return { kind: 'forbidden' };
-  if (result.status === 401) return { kind: 'unauthorized' };
-  if (result.status === 404) return { kind: 'not-found' };
-  return { kind: 'error', message: result.message };
-}
+type SourceState = ReadingRequestState<Source[]>;
 
 export function LoginPage() {
   usePageTitle('登录');
@@ -157,7 +141,7 @@ export function SourcesPage() {
     const controller = new AbortController();
     setState({ kind: 'loading' });
     requestJson('/api/sources', parseSources, { signal: controller.signal }).then((result) => {
-      if (!controller.signal.aborted) setState(fromResult(result));
+      if (!controller.signal.aborted) setState(readingRequestState(result));
     });
     return () => controller.abort();
   }, [reloadKey]);

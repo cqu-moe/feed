@@ -4,12 +4,21 @@ const configurationOrder=(left,right)=>(
   (left.id<right.id?-1:left.id>right.id?1:0)
 );
 
-const isDeleted=row=>row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined;
+const isDeleted=row=>row.deletedAt!=null;
+
+// One Auth recipient envelope becomes the runtime inputs shared by every
+// getRecipient-based reader. A failed lookup pauses output and treats mail as
+// unverified; it never drops saved configuration.
+export function runtimeContextFor(account){
+  const policyState=account.ok
+    ?{status:'available',policy:account.data.policy}
+    :{status:'auth_unavailable',policy:{access:false,subscriptionLimit:{kind:'missing'}}};
+  return {policyState,recipientStatus:account.ok?account.data.recipient.status:'unverified'};
+}
 
 function baseStatus(row,policyState,rank){
   if(policyState.status==='auth_unavailable')return 'auth_unavailable';
   if(!policyState.policy.access)return 'access_revoked';
-  if(isDeleted(row))return 'deleted';
   if(row.requestedEnabled!==1)return 'paused';
   const limit=policyState.policy.subscriptionLimit;
   if(limit.kind==='missing')return 'quota_exceeded';
@@ -29,7 +38,7 @@ export function computeSubscriptionRuntime(rows,policyState,recipientStatus='ver
       effectiveStatus,
       selected:effectiveStatus==='active',
       runningRank:rank,
-      rssStatus:row.rssRevoked===1||row.rssRevokedAt!==null&&row.rssRevokedAt!==undefined?'rss_revoked':effectiveStatus,
+      rssStatus:row.rssRevokedAt!=null?'rss_revoked':effectiveStatus,
       emailStatus:row.emailMode==='off'
         ?'mail_off'
         :recipientStatus==='unverified'&&effectiveStatus==='active'

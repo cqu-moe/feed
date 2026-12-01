@@ -48,7 +48,7 @@ async function fixture({bindings={}}={}){
   const provider=oauthProvider();
   const bundle=await build({
     stdin:{contents:`import worker from './worker/index.mjs';
-      import {handleFeedJobs} from './worker/task-runtime.mjs';
+      import {finishCaptureTask,handleFeedJobs} from './worker/task-runtime.mjs';
       globalThis.OPERATIONS_QUEUE_SENDS={};
       globalThis.OPERATIONS_WORKFLOW_STATUS='waiting';
       globalThis.OPERATIONS_NOW=${now};
@@ -104,6 +104,10 @@ async function fixture({bindings={}}={}){
               statusBarrier=body.barrier??0;
             }
             return Response.json({status:globalThis.OPERATIONS_WORKFLOW_STATUS});
+          }
+          if(url.pathname==='/fixture/defer-capture'){
+            await finishCaptureTask(env,'${ids.activeTask}',1,{deferred:true,code:'rate_limited'},()=>globalThis.OPERATIONS_NOW);
+            return new Response(null,{status:204});
           }
           if(url.pathname==='/internal/operations/diagnostics'){
             const nativeDateNow=Date.now;
@@ -277,7 +281,7 @@ test('operations diagnostics links bounded business identities and redacts unsaf
     assert.deepEqual(body.configuration,{
       maxTaskAttempts:3,maxLaunchAttempts:5,queueDeadLetterAfterMs:900_000,
       taskRetryBaseDelayMs:900_000,taskRetryMaxDelayMs:21_600_000,
-      maxMailAttempts:20,
+      maxMailAttempts:6,
       maxPdfOcrPagesPerDay:50,maxPdfOcrPagesPerMonth:1000,
     });
     const serialized=JSON.stringify(body);
@@ -287,6 +291,59 @@ test('operations diagnostics links bounded business identities and redacts unsaf
     assert.ok(!serialized.includes('https://jwc.example.test'),serialized);
   }finally{
     await mf.dispose();
+  }
+});
+
+test('diagnostics report the retry cap applied to a deferred task in the same deployment',async()=>{
+  const {mf,db,admin}=await fixture({bindings:{
+    TASK_RETRY_BASE_DELAY_MS:'900000',TASK_RETRY_MAX_DELAY_MS:'60000',
+    MAX_TASK_ATTEMPTS:'2',TASK_MAX_LAUNCH_ATTEMPTS:'99',
+  }});
+  try{
+    const completion=await mf.dispatchFetch('https://feed.test/fixture/defer-capture',{method:'POST'});
+    assert.equal(completion.status,204);
+    const response=await mf.dispatchFetch('https://feed.test/internal/operations/diagnostics',{headers:admin.headers});
+    assert.equal(response.status,200);
+    const {configuration}=await response.json();
+    const attempt=await db.prepare(`SELECT t.state,t.due_at-a.ended_at AS delay
+      FROM tasks t JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no WHERE t.id=?`)
+      .bind(ids.activeTask).first();
+    assert.deepEqual(attempt,{state:'deferred',delay:900_000});
+    assert.equal(configuration.taskRetryBaseDelayMs,900_000);
+    assert.equal(configuration.taskRetryMaxDelayMs,attempt.delay);
+    assert.equal(configuration.maxTaskAttempts,2);
+    assert.equal(configuration.maxLaunchAttempts,20);
+  }finally{await mf.dispose();}
+});
+
+test('OCR diagnostics preserve exact limits and isolate invalid fields without blocking other diagnostics',async()=>{
+  const cases=[
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'100001',MAX_PDF_OCR_PAGES_PER_MONTH:'1000001'},
+      limits:{maxPdfOcrPagesPerDay:100001,maxPdfOcrPagesPerMonth:1000001}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'0',MAX_PDF_OCR_PAGES_PER_MONTH:'0'},
+      limits:{maxPdfOcrPagesPerDay:0,maxPdfOcrPagesPerMonth:0}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'7',MAX_PDF_OCR_PAGES_PER_MONTH:'-1'},
+      limits:{maxPdfOcrPagesPerDay:7,maxPdfOcrPagesPerMonth:null}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'',MAX_PDF_OCR_PAGES_PER_MONTH:'11'},
+      limits:{maxPdfOcrPagesPerDay:null,maxPdfOcrPagesPerMonth:11}},
+    {bindings:{MAX_PDF_OCR_PAGES_PER_DAY:'1.5',MAX_PDF_OCR_PAGES_PER_MONTH:'x'},
+      limits:{maxPdfOcrPagesPerDay:null,maxPdfOcrPagesPerMonth:null}},
+    {bindings:{},limits:{maxPdfOcrPagesPerDay:50,maxPdfOcrPagesPerMonth:1000}},
+  ];
+  for(const item of cases){
+    const {mf,admin}=await fixture({bindings:item.bindings});
+    try{
+      const response=await mf.dispatchFetch('https://feed.test/internal/operations/diagnostics',{headers:admin.headers});
+      assert.equal(response.status,200,JSON.stringify(item.bindings));
+      const body=await response.json();
+      assert.deepEqual({
+        maxPdfOcrPagesPerDay:body.configuration.maxPdfOcrPagesPerDay,
+        maxPdfOcrPagesPerMonth:body.configuration.maxPdfOcrPagesPerMonth,
+      },item.limits,JSON.stringify(item.bindings));
+      assert.equal(body.configuration.maxTaskAttempts,3);
+      assert.equal(body.metrics.paidOcrPages,5);
+      assert.equal(body.queues.length,3);
+    }finally{await mf.dispose();}
   }
 });
 

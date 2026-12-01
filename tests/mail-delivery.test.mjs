@@ -61,9 +61,11 @@ test('a suppression committed at the final submission boundary prevents a provid
   }finally{await f.mf.dispose();}
 });
 
-test('repeated queue exhaustion before provider submission stops automatic recovery',async()=>{
+for(const [configured,limit] of [[undefined,6],['0',6],['2.5',3],['2.1',3],['99',10]])
+test(`mail recovery stops at the reported attempt limit with MAX_MAIL_ATTEMPTS=${configured}`,async()=>{
   let submissions=0;
-  const f=await subscriptionsFixture({clock:start,mailHarness:{async fetch(){submissions++;throw new Error('unexpected provider call');}}});
+  const bindings=configured===undefined?{}:{MAX_MAIL_ATTEMPTS:configured};
+  const f=await subscriptionsFixture({clock:start,mailHarness:{bindings,async fetch(){submissions++;throw new Error('unexpected provider call');}}});
   try{
     await subscriptionsInvoke(f.mf,'change',{id:'mail-owner'},{requestId:'mail-bounded-recovery',name:'及时通知',sourceIds:['jwc'],emailMode:'immediate'});
     const id=await seedReadyEvent(f.mf,{id:'f44444444444444444444444',sourceId:'jwc',firstSeenAt:start+1,observedAt:start+1,readyAt:start+2,publishedAt:new Date(start+1).toISOString(),datePrecision:'minute'});
@@ -72,9 +74,14 @@ test('repeated queue exhaustion before provider submission stops automatic recov
     await f.db.prepare("UPDATE mail_messages SET payload_hash=?").bind('0'.repeat(64)).run();
     assert.equal((await f.replayMail()).retried,1);
     // Queue dispatches succeeded, but every delivery exhausted its platform retries before a provider call.
-    for(let attempt=1;attempt<=7;attempt++){
+    const diagnostics=await adminRequest(f.mf,f.admin,'/internal/operations/diagnostics',undefined,{method:'GET'});
+    assert.equal(diagnostics.status,200);
+    assert.equal(diagnostics.body.configuration.maxMailAttempts,limit);
+    for(let attempt=1;attempt<=limit;attempt++){
       await f.db.prepare("UPDATE outbox SET state='sent',attempts=? WHERE topic='feed-mail'").bind(attempt).run();
       await f.mail('recover');
+      const error=await f.db.prepare("SELECT last_error FROM mail_messages WHERE kind='immediate'").first('last_error');
+      assert.equal(error==='retry_limit_reached',attempt>=limit);
     }
     const view=await adminRequest(f.mf, f.admin,'/internal/mail',undefined,{method:'GET'});
     assert.equal(view.body.messages[0].state,'deferred');

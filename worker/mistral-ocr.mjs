@@ -1,3 +1,6 @@
+import {markdownToPlainText,ocrBytes,readBoundedJson} from './ocr-provider-shared.mjs';
+import {isRecord} from '../shared/json-record.mjs';
+
 export const OCR_MODELS = Object.freeze({
   'mistral-ocr-2512': { label: 'OCR 3', usdPerPage: 0.002 },
   'mistral-ocr-4-1': { label: 'OCR 4.1', usdPerPage: 0.004 },
@@ -16,7 +19,7 @@ export async function mistralOcr(env, { bytes, pages, model }) {
     throw new Error('MISTRAL_API_KEY is required');
   }
 
-  const pdfBytes = asUint8Array(bytes);
+  const pdfBytes = ocrBytes(bytes, 'OCR');
   if (pdfBytes.byteLength === 0) throw new Error('OCR PDF is empty');
   if (pdfBytes.byteLength > MAX_PDF_BYTES) throw new Error('OCR PDF exceeds 12 MiB');
   if (pdfBytes[0] !== 0x25 || pdfBytes[1] !== 0x50 || pdfBytes[2] !== 0x44 || pdfBytes[3] !== 0x46) {
@@ -53,14 +56,18 @@ export async function mistralOcr(env, { bytes, pages, model }) {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
-  const payload = await readBoundedJson(response);
+  const payload = await readBoundedJson(response, {
+    maxBytes: MAX_RESPONSE_BYTES,
+    provider: 'Mistral OCR',
+    decode: decodeMistralJson,
+  });
   if (!response.ok) {
     throw new Error(`Mistral OCR HTTP ${response.status}: ${providerError(payload).slice(0, 300)}`);
   }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Mistral OCR returned a non-object response');
+  if (!isRecord(payload)) throw new Error('Mistral OCR returned a non-object response');
 
   const usageInfo = payload.usage_info;
-  if (!usageInfo || typeof usageInfo !== 'object' || Array.isArray(usageInfo)) throw new Error('Mistral OCR response is missing usage_info');
+  if (!isRecord(usageInfo)) throw new Error('Mistral OCR response is missing usage_info');
   if (!Number.isSafeInteger(usageInfo.pages_processed) || usageInfo.pages_processed <= 0 || usageInfo.pages_processed > 100) {
     throw new Error('Mistral OCR usage_info.pages_processed is invalid');
   }
@@ -75,7 +82,7 @@ export async function mistralOcr(env, { bytes, pages, model }) {
 
   const returnedIndices = new Set();
   for (const page of payload.pages) {
-    if (!page || typeof page !== 'object' || Array.isArray(page)) throw new Error('Mistral OCR returned an invalid page');
+    if (!isRecord(page)) throw new Error('Mistral OCR returned an invalid page');
     if (!Number.isSafeInteger(page.index) || page.index < 0) throw new Error('Mistral OCR returned an invalid page index');
     if (returnedIndices.has(page.index)) throw new Error(`Mistral OCR page ${page.index} is duplicated`);
     if (!seenPages.has(page.index)) throw new Error(`Mistral OCR returned out-of-range page ${page.index}`);
@@ -106,13 +113,6 @@ export async function mistralOcr(env, { bytes, pages, model }) {
   };
 }
 
-function asUint8Array(bytes) {
-  if (bytes instanceof Uint8Array) return bytes;
-  if (ArrayBuffer.isView(bytes)) return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
-  throw new Error('OCR bytes must be an ArrayBuffer or typed array');
-}
-
 function base64Encode(bytes) {
   let binary = '';
   const chunkSize = 8192;
@@ -120,47 +120,6 @@ function base64Encode(bytes) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
   }
   return btoa(binary);
-}
-
-async function readBoundedJson(response) {
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isSafeInteger(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
-    throw new Error('Mistral OCR response exceeds 8 MiB');
-  }
-  if (!response.body) throw new Error('Mistral OCR response has no body');
-
-  const reader = response.body.getReader();
-  const chunks = [];
-  let length = 0;
-  let completed = false;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        completed = true;
-        break;
-      }
-      if (!value?.length) continue;
-      length += value.length;
-      if (length > MAX_RESPONSE_BYTES) throw new Error('Mistral OCR response exceeds 8 MiB');
-      chunks.push(value);
-    }
-  } finally {
-    if (!completed) await reader.cancel().catch(() => {});
-  }
-
-  const encoded = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    encoded.set(chunk, offset);
-    offset += chunk.length;
-  }
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(encoded);
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error('Mistral OCR returned invalid JSON');
-  }
 }
 
 function providerError(payload) {
@@ -171,6 +130,15 @@ function providerError(payload) {
     if (value && typeof value === 'object' && typeof value.message === 'string') return value.message;
   }
   return 'Unknown error';
+}
+
+function decodeMistralJson(encoded) {
+  const text = new TextDecoder('utf-8', {fatal: true}).decode(encoded);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('Mistral OCR returned invalid JSON');
+  }
 }
 
 function expandTables(page) {
@@ -195,44 +163,6 @@ function expandTables(page) {
   const remainingTables = tableContents.filter((value,index)=>!usedTables.has(index));
   if (remainingTables.length) expanded += `\n\n${remainingTables.join('\n\n')}`;
   return expanded;
-}
-
-function markdownToPlainText(value) {
-  return value
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/<\/?[A-Za-z][^>]*>/g, ' ')
-    .split('\n')
-    .map((line) => {
-      if (/^\s*\|?[\s:|-]+\|?\s*$/.test(line)) return '';
-      return line
-        .replace(/^\s{0,3}```.*$/, '')
-        .replace(/^\s{0,3}#{1,6}\s+/, '')
-        .replace(/^\s*>\s?/, '')
-        .replace(/^\s*[-+*]\s+/, '')
-        .replace(/^\s*\d+[.)]\s+/, '');
-    })
-    .join('\n')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/(\*\*\*|\*\*|\*|___|__|_|~~)/g, ' ')
-    .replace(/\|/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => safeCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, decimal) => safeCodePoint(Number(decimal)))
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function safeCodePoint(codePoint) {
-  return Number.isSafeInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
-    ? String.fromCodePoint(codePoint)
-    : ' ';
 }
 
 function roundUsd(value) {

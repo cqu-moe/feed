@@ -4,11 +4,9 @@ import {
   enqueuePdfOcr,
   pdfOcrResults,
   pdfOcrStatus,
-  resumePdfOcr,
 } from './pdf-ocr.mjs';
 import {archiveOcrStatus,redoArchiveOcr} from './archive-ocr.mjs';
 import {reconcileRevision} from './archive-reconcile.mjs';
-import {createTaskRuntime} from './task-runtime.mjs';
 import {captureFailure} from './capture-error.mjs';
 
 export function createArchive(env,{
@@ -69,10 +67,6 @@ export function createArchive(env,{
     },
     reconcileRevision(revisionId){
       return reconcileRevision(env,revisionId,lifecycle);
-    },
-    resumeExtract(){
-      if(env.ARCHIVE_VERSIONS_ENABLED==='true')return createTaskRuntime(env).recover();
-      return resumePdfOcr(env);
     },
     extractStatus(articleId){
       if(env.ARCHIVE_VERSIONS_ENABLED==='true')return archiveOcrStatus(env,articleId);

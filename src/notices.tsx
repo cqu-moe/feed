@@ -20,6 +20,8 @@ import {
   parseArticleList,
   parseSources,
   requestJson,
+  readingRequestState,
+  type ReadingRequestState,
   type ArticleListItem,
   type ArticleList,
   type Source,
@@ -34,28 +36,10 @@ import {
 import { captureFeedEvent } from './telemetry';
 import './notices.css';
 
-type RequestState<T> =
-  | { kind: 'loading' }
-  | { kind: 'success'; data: T }
-  | { kind: 'error'; message: string }
-  | { kind: 'forbidden' }
-  | { kind: 'unauthorized' }
-  | { kind: 'not-found' };
-
-type SourceState = RequestState<Source[]>;
-type ArticleListState = RequestState<ArticleList>;
+type SourceState = ReadingRequestState<Source[]>;
+type ArticleListState = ReadingRequestState<ArticleList>;
 
 const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
-function fromResult<T>(
-  result: Awaited<ReturnType<typeof requestJson<T>>>,
-): RequestState<T> {
-  if (result.ok) return { kind: 'success', data: result.data };
-  if (result.status === 403) return { kind: 'forbidden' };
-  if (result.status === 401) return { kind: 'unauthorized' };
-  if (result.status === 404) return { kind: 'not-found' };
-  return { kind: 'error', message: result.message };
-}
 
 function noticeDate(article: ArticleListItem): { value: string | null; label: string } {
   if (article.publishedAt) {
@@ -115,7 +99,7 @@ export function ArticlesPage() {
     const controller = new AbortController();
     setSourceState({ kind: 'loading' });
     requestJson('/api/sources', parseSources, { signal: controller.signal }).then((result) => {
-      if (!controller.signal.aborted) setSourceState(fromResult(result));
+      if (!controller.signal.aborted) setSourceState(readingRequestState(result));
     });
     return () => controller.abort();
   }, [sourceReloadKey]);
@@ -133,7 +117,7 @@ export function ArticlesPage() {
     const suffix = search.size > 0 ? `?${search.toString()}` : '';
     requestJson(`/api/articles${suffix}`, parseArticleList, { signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) {
-        setListState(fromResult(result));
+        setListState(readingRequestState(result));
         const operation = searchOperation.current;
         if (operation) {
           if (result.ok) {

@@ -1,6 +1,8 @@
+import {isRecord} from '../shared/json-record.mjs';
 import {sha} from './utils.mjs';
 import {createFeedAuthClient} from './feed-auth-client.mjs';
-import {computeSubscriptionRuntime} from './subscription-runtime.mjs';
+import {computeSubscriptionRuntime,runtimeContextFor} from './subscription-runtime.mjs';
+import {readOwnedSubscriptionRow,readRuntimeRowsForOwners,readSubscriptionTargetsView} from './subscription-read.mjs';
 import {rssUrlForOwner} from './subscription-credentials.mjs';
 import {storeTextObject,verifyObject} from './archive-objects.mjs';
 
@@ -122,13 +124,13 @@ export function createNotifications(env,{now=()=>Date.now()}={}){
 
   async function verifyDate(eventId,command){
     if(!idPattern.test(eventId??''))throw validationError('Invalid content event id',400);
-    if(!command||typeof command!=='object'||Array.isArray(command))throw validationError('Invalid date verification command',400);
+    if(!isRecord(command))throw validationError('Invalid date verification command',400);
     const sourceId=command.sourceId;
     if(!/^[A-Za-z0-9_-]{1,64}$/.test(sourceId??''))throw validationError('Invalid event source',400);
     if(!/^[A-Za-z0-9._:-]{8,100}$/.test(command.requestId??''))throw validationError('Invalid date verification request id',400);
     if(typeof command.verifiedBy!=='string'||!/^\S.{0,79}$/.test(command.verifiedBy))
       throw validationError('Invalid verified operator',400);
-    if(!command.evidence||typeof command.evidence!=='object'||Array.isArray(command.evidence))
+    if(!isRecord(command.evidence))
       throw validationError('Date verification evidence is required',400);
 
     const current=await eventWithSources(eventId);
@@ -361,20 +363,12 @@ export function createNotifications(env,{now=()=>Date.now()}={}){
   async function subscriptionRuntimes(ownerSubs,accounts=new Map()){
     const owners=[...new Set(ownerSubs)];
     if(!owners.length)return new Map();
-    const rows=await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-        email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-        rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-        rss_revoked_at AS rssRevokedAt,deleted_at IS NOT NULL AS deleted,config_version AS configVersion
-      FROM subscriptions WHERE owner_sub IN (${owners.map(()=>'?').join(',')}) ORDER BY priority,created_at,id`)
-      .bind(...owners).all();
+    const rows=await readRuntimeRowsForOwners(env.DB,owners);
     const result=new Map();
     for(const owner of owners){
       const account=accounts.get(owner)??await auth.getRecipient(owner);
-      const policyState=account.ok
-        ?{status:'available',policy:account.data.policy}
-        :{status:'auth_unavailable',policy:{access:false,subscriptionLimit:{kind:'missing'}}};
-      const runtimes=computeSubscriptionRuntime(rows.results.filter(row=>row.ownerSub===owner),policyState,
-        account.ok?account.data.recipient.status:'unverified');
+      const {policyState,recipientStatus}=runtimeContextFor(account);
+      const runtimes=computeSubscriptionRuntime(rows.filter(row=>row.ownerSub===owner),policyState,recipientStatus);
       for(const [subscriptionId,runtime] of runtimes)result.set(subscriptionId,runtime);
     }
     return result;
@@ -493,42 +487,27 @@ export function createNotifications(env,{now=()=>Date.now()}={}){
 
   async function readSubscription(subscriptionId,ownerSub){
     if(!idPattern.test(subscriptionId??''))return null;
-    const row=await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-        email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-        rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-        rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted,config_version AS configVersion
-      FROM subscriptions WHERE id=? AND owner_sub=?`).bind(subscriptionId,ownerSub).first();
+    const row=await readOwnedSubscriptionRow(env.DB,ownerSub,subscriptionId);
     if(!row)return null;
-    const {runtimes}=await (async()=>{
-      const account=await auth.getRecipient(row.ownerSub);
-      const policyState=account.ok?{status:'available',policy:account.data.policy}
-        :{status:'auth_unavailable',policy:{access:false,subscriptionLimit:{kind:'missing'}}};
-      const rows=await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-          email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-          rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-          rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted,config_version AS configVersion
-        FROM subscriptions WHERE owner_sub=?`).bind(row.ownerSub).all();
-      return {runtimes:computeSubscriptionRuntime(rows.results,policyState,account.ok?account.data.recipient.status:'unverified')};
-    })();
-    const targets=await env.DB.prepare(`SELECT t.source_id AS sourceId,s.name AS sourceName,t.effective_from AS effectiveFrom
-      FROM subscription_sources t JOIN sources s ON s.id=t.source_id
-      WHERE t.subscription_id=? AND t.removed_at IS NULL ORDER BY t.source_id`).bind(subscriptionId).all();
+    // Detail keeps its historical Auth-before-runtime-rows order. Batch matching
+    // reads D1 first; this path must not inherit that ordering.
+    const account=await auth.getRecipient(row.ownerSub);
+    const runtimes=await subscriptionRuntimes([row.ownerSub],new Map([[row.ownerSub,account]]));
     const runtime=runtimes.get(subscriptionId);
-    const deletedSnapshot=row.deletedAt===null?null:
-      await env.DB.prepare('SELECT deleted_source_ids_json FROM subscriptions WHERE id=?').bind(subscriptionId).first();
+    const {targets,savedSourceIds}=await readSubscriptionTargetsView(env.DB,row);
     return {
       id:row.id,name:row.name,requestedEnabled:row.requestedEnabled===1,priority:row.priority,version:row.configVersion,
       ownerSub:row.ownerSub,
       emailMode:row.emailMode,activatedAt:new Date(row.activatedAt).toISOString(),createdAt:iso(row.createdAt, 'delivery created'),
       deletedAt:row.deletedAt===null?null:new Date(row.deletedAt).toISOString(),
-      targetSourceIds:targets.results.map(target=>target.sourceId),
-      savedSourceIds:deletedSnapshot?JSON.parse(deletedSnapshot.deleted_source_ids_json):targets.results.map(target=>target.sourceId),
-      targets:targets.results.map(target=>({sourceId:target.sourceId,sourceName:target.sourceName,
+      targetSourceIds:targets.map(target=>target.sourceId),
+      savedSourceIds,
+      targets:targets.map(target=>({sourceId:target.sourceId,sourceName:target.sourceName,
         effectiveFrom:new Date(target.effectiveFrom).toISOString()})),
       effectiveStatus:runtime.effectiveStatus,selected:runtime.selected,
       rssStatus:runtime.rssStatus,emailStatus:runtime.emailStatus,
       notificationMatches:await subscriptionMatches(subscriptionId,runtime),
-      rssUrl:row.rssRevoked===1?null:await rssUrlForOwner(env,row),
+      rssUrl:await rssUrlForOwner(env,row),
     };
   }
 
@@ -623,7 +602,7 @@ function localDay(value,timezone){
 }
 
 function parseMatchMessage(payload){
-  if(!payload||typeof payload!=='object'||Array.isArray(payload)||payload.v!==1||payload.type!=='match-source'
+  if(!isRecord(payload)||payload.v!==1||payload.type!=='match-source'
     ||!idPattern.test(payload.taskId??'')||!idPattern.test(payload.eventId??''))
     throw validationError('Invalid match message',400);
   if(!/^[A-Za-z0-9_-]{1,64}$/.test(payload.sourceId??''))throw validationError('Invalid match source',400);

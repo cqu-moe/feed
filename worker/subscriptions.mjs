@@ -1,6 +1,16 @@
+import {isRecord} from '../shared/json-record.mjs';
 import {json,sha} from './utils.mjs';
+import {
+  readSubscriptionRequest,
+  readSubscriptionRow,
+  readOwnedSubscriptionRow,
+  readSubscriptionRowsForList,
+  readRuntimeRowsForOwner,
+  readSubscriptionTargetsView,
+  readSubscriptionTargetIds,
+} from './subscription-read.mjs';
 import {sealRssToken,rssUrlForOwner} from './subscription-credentials.mjs';
-import {computeSubscriptionRuntime} from './subscription-runtime.mjs';
+import {computeSubscriptionRuntime,runtimeContextFor} from './subscription-runtime.mjs';
 import {canonicalBase,maxFeedItems,privacyHeaders,renderRss,rssFailure} from './rss-output.mjs';
 import {createSources} from './sources.mjs';
 import {createFeedAuthClient} from './feed-auth-client.mjs';
@@ -36,7 +46,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
   }
 
   async function readCommand(body){
-    if(!body||typeof body!=='object'||Array.isArray(body))throw validationFailure('订阅请求格式不正确');
+    if(!isRecord(body))throw validationFailure('订阅请求格式不正确');
     const allowed=['requestId','name','siteIds','sourceIds','emailMode'];
     if(Object.keys(body).some(key=>!allowed.includes(key)))throw validationFailure('订阅请求格式不正确');
     const requestId=body.requestId;
@@ -71,17 +81,6 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
     return [...selected].sort();
   }
 
-  async function requestFor(owner,requestId){
-    return await env.DB.prepare(`SELECT r.command_hash AS commandHash,r.subscription_id AS subscriptionId,
-      s.id,s.owner_sub AS ownerSub,s.name,s.requested_enabled AS requestedEnabled,s.priority,s.email_mode AS emailMode,
-      s.activated_at AS activatedAt,s.created_at AS createdAt,s.deleted_at AS deletedAt,
-      s.rss_token_generation AS rssTokenGeneration,s.rss_token_ciphertext AS rssTokenCiphertext,
-      s.rss_revoked_at IS NOT NULL AS rssRevoked,
-      s.deleted_at IS NOT NULL AS deleted,s.config_version AS configVersion
-      FROM subscription_requests r JOIN subscriptions s ON s.id=r.subscription_id
-      WHERE r.owner_sub=? AND r.request_id=?`).bind(owner,requestId).first();
-  }
-
   async function commandFor(owner,requestId){
     return await env.DB.prepare(`SELECT owner_sub AS ownerSub,request_id AS requestId,subscription_id AS subscriptionId,
       command_kind AS commandKind,command_hash AS commandHash,result_version AS resultVersion,created_at AS createdAt
@@ -89,71 +88,44 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
   }
 
   async function subscriptionView(row,runtime){
-    const rows=await env.DB.prepare(`SELECT t.source_id AS sourceId,t.effective_from AS effectiveFrom,s.name AS sourceName
-      FROM subscription_sources t JOIN sources s ON s.id=t.source_id WHERE t.subscription_id=? AND t.removed_at IS NULL ORDER BY t.source_id`).bind(row.id).all();
-    const deletedSnapshot=row.deletedAt===null||row.deletedAt===undefined?null:
-      await env.DB.prepare('SELECT deleted_source_ids_json FROM subscriptions WHERE id=?').bind(row.id).first();
+    const {targets,savedSourceIds}=await readSubscriptionTargetsView(env.DB,row);
     return {
       id:row.id,name:row.name,requestedEnabled:row.requestedEnabled===1,priority:row.priority,version:row.configVersion,
       emailMode:row.emailMode,activatedAt:new Date(row.activatedAt).toISOString(),
       createdAt:new Date(row.createdAt).toISOString(),
-      deletedAt:row.deletedAt===null||row.deletedAt===undefined?null:new Date(row.deletedAt).toISOString(),
-      targetSourceIds:rows.results.map(target=>target.sourceId),
-      savedSourceIds:deletedSnapshot?JSON.parse(deletedSnapshot.deleted_source_ids_json):rows.results.map(target=>target.sourceId),
-      targets:rows.results.map(target=>({sourceId:target.sourceId,sourceName:target.sourceName,effectiveFrom:new Date(target.effectiveFrom).toISOString()})),
+      deletedAt:row.deletedAt==null?null:new Date(row.deletedAt).toISOString(),
+      targetSourceIds:targets.map(target=>target.sourceId),
+      savedSourceIds,
+      targets:targets.map(target=>({sourceId:target.sourceId,sourceName:target.sourceName,effectiveFrom:new Date(target.effectiveFrom).toISOString()})),
       effectiveStatus:runtime.effectiveStatus,
       selected:runtime.selected,
       rssStatus:runtime.rssStatus,
       emailStatus:runtime.emailStatus,
-      rssUrl:row.rssRevoked===1?null:await rssUrlForOwner(env,row),
+      rssUrl:await rssUrlForOwner(env,row),
     };
   }
 
-  async function readSubscription(id){
-    return await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-      email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-      rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-      rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted,
-      config_version AS configVersion FROM subscriptions WHERE id=?`).bind(id).first();
-  }
-
   async function ownedSubscription(owner,subscriptionId){
-    const row=await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-      email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-      rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-      rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted,
-      config_version AS configVersion FROM subscriptions WHERE id=? AND owner_sub=?`).bind(subscriptionId,owner).first();
+    const row=await readOwnedSubscriptionRow(env.DB,owner,subscriptionId);
     if(!row)return null;
-    const targets=await env.DB.prepare(`SELECT source_id AS sourceId FROM subscription_sources
-      WHERE subscription_id=? AND removed_at IS NULL ORDER BY source_id`).bind(subscriptionId).all();
-    return {...row,targetSourceIds:targets.results.map(target=>target.sourceId)};
+    const targets=await readSubscriptionTargetIds(env.DB,subscriptionId);
+    return {...row,targetSourceIds:targets.map(target=>target.sourceId)};
   }
 
   async function runtimeFor(owner){
     const account=await auth.getRecipient(owner);
-    const policyState=account.ok
-      ?{status:'available',policy:account.data.policy}
-      :{status:'auth_unavailable',policy:{access:false,subscriptionLimit:{kind:'missing'}}};
-    const rows=await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-      email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-      rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-      rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted,
-      config_version AS configVersion FROM subscriptions WHERE owner_sub=?`).bind(owner).all();
-    const recipientStatus=account.ok?account.data.recipient.status:'unverified';
-    const runtimes=computeSubscriptionRuntime(rows.results,policyState,recipientStatus);
-    return {policyState,rows:rows.results,runtimes};
+    const rows=await readRuntimeRowsForOwner(env.DB,owner);
+    const {policyState,recipientStatus}=runtimeContextFor(account);
+    return computeSubscriptionRuntime(rows,policyState,recipientStatus);
   }
 
   async function replay(owner,row,created){
-    const {runtimes}=await runtimeFor(owner);
-    return {
-      created,
-      subscription:await subscriptionView(row,runtimes.get(row.id)),
-    };
+    const runtimes=await runtimeFor(owner);
+    return {created,subscription:await subscriptionView(row,runtimes.get(row.id))};
   }
 
   async function readUpdateCommand(body,kind='update'){
-    if(!body||typeof body!=='object'||Array.isArray(body))throw validationFailure('订阅请求格式不正确');
+    if(!isRecord(body))throw validationFailure('订阅请求格式不正确');
     const allowed=['requestId','expectedVersion','name','sourceIds','emailMode','requestedEnabled','priority'];
     if(Object.keys(body).some(key=>!allowed.includes(key)))throw validationFailure('订阅请求格式不正确');
     const requestId=body.requestId;
@@ -172,7 +144,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
   }
 
   async function readVersionCommand(body,kind){
-    if(!body||typeof body!=='object'||Array.isArray(body))throw validationFailure('订阅请求格式不正确');
+    if(!isRecord(body))throw validationFailure('订阅请求格式不正确');
     const allowed=['requestId','expectedVersion'];
     if(Object.keys(body).some(key=>!allowed.includes(key)))throw validationFailure('订阅请求格式不正确');
     const requestId=body.requestId;
@@ -194,7 +166,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
   }
 
   async function replayUpdate(owner,row,changed){
-    const {runtimes}=await runtimeFor(owner);
+    const runtimes=await runtimeFor(owner);
     return {changed,subscription:await subscriptionView(row,runtimes.get(row.id))};
   }
 
@@ -202,10 +174,10 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
     async change(actor,command){
       const owner=actorId(actor);
       const input=await readCommand(command);
-      const existing=await requestFor(owner,input.requestId);
+      const existing=await readSubscriptionRequest(env.DB,owner,input.requestId);
       if(existing){
         if(existing.commandHash!==input.hash)throw validationFailure('本次保存请求对应其他内容，请刷新后重新提交',409);
-        if(existing.deleted===1||existing.deletedAt!==null&&existing.deletedAt!==undefined){
+        if(existing.deletedAt!=null){
           throw validationFailure('本次保存请求对应已删除的订阅',409);
         }
         return replay(owner,existing,false);
@@ -248,7 +220,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         SELECT ?,?,?,?,? FROM subscriptions WHERE id=? AND owner_sub=?`).bind(owner,input.requestId,input.hash,id,at,id,owner));
       const committed=await env.DB.batch(statements);
       if(!committed[0].meta?.changes){
-        const raced=await requestFor(owner,input.requestId);
+        const raced=await readSubscriptionRequest(env.DB,owner,input.requestId);
         if(raced){
           if(raced.commandHash!==input.hash)throw validationFailure('本次保存请求对应其他内容，请刷新后重新提交',409);
           return replay(owner,raced,false);
@@ -256,12 +228,8 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         throw validationFailure('当前订阅额度已用满',403);
       }
 
-      const row=await readSubscription(id);
-      const {runtimes}=await runtimeFor(owner);
-      return {
-        created:true,
-        subscription:await subscriptionView(row,runtimes.get(row.id)),
-      };
+      const row=await readSubscriptionRow(env.DB,id);
+      return replay(owner,row,true);
     },
 
     async update(actor,subscriptionId,body){
@@ -279,7 +247,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined){
+      if(row.deletedAt!=null){
         throw validationFailure('订阅已删除，请先恢复后再编辑',409);
       }
 
@@ -345,9 +313,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         }
         throw validationFailure('订阅已被其他操作修改，请刷新后重试',409);
       }
-      const {runtimes}=await runtimeFor(owner);
-      row=await readSubscription(subscriptionId);
-      return replayUpdate(owner,row,true);
+      return replayUpdate(owner,await readSubscriptionRow(env.DB,subscriptionId),true);
     },
 
     async delete(actor,subscriptionId,body){
@@ -365,7 +331,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined){
+      if(row.deletedAt!=null){
         throw validationFailure('订阅已删除，不能重复删除',409);
       }
 
@@ -410,8 +376,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         }
         throw validationFailure('订阅已被其他操作修改，请刷新后重试',409);
       }
-      row=await readSubscription(subscriptionId);
-      return replayUpdate(owner,row,true);
+      return replayUpdate(owner,await readSubscriptionRow(env.DB,subscriptionId),true);
     },
 
     async restore(actor,subscriptionId,body){
@@ -429,7 +394,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(!(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined)){
+      if(row.deletedAt==null){
         throw validationFailure('订阅未删除，不能恢复',409);
       }
 
@@ -510,14 +475,13 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         const raced=await commandFor(owner,input.requestId);
         if(row&&raced&&raced.subscriptionId===subscriptionId&&raced.commandKind==='restore'
           &&raced.commandHash===input.hash&&row.configVersion===raced.resultVersion
-          &&!(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined)){
+          &&row.deletedAt==null){
           return replayUpdate(owner,row,false);
         }
         if(row?.configVersion!==input.expectedVersion)throw validationFailure('订阅已被其他操作修改，请刷新后重试',409);
         throw validationFailure('当前订阅额度已用满',403);
       }
-      row=await readSubscription(subscriptionId);
-      return replayUpdate(owner,row,true);
+      return replayUpdate(owner,await readSubscriptionRow(env.DB,subscriptionId),true);
     },
 
     async credentialCommand(actor,subscriptionId,body,kind){
@@ -535,7 +499,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined){
+      if(row.deletedAt!=null){
         throw validationFailure('订阅已删除，不能管理 RSS 链接',409);
       }
 
@@ -576,29 +540,21 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         }
         throw validationFailure('订阅已被其他操作修改，请刷新后重试',409);
       }
-      row=await readSubscription(subscriptionId);
-      return replayUpdate(owner,row,true);
+      return replayUpdate(owner,await readSubscriptionRow(env.DB,subscriptionId),true);
     },
 
     async list(actor){
       const owner=actorId(actor);
       const account=await auth.getRecipient(owner);
-      const policyState=account.ok
-        ?{status:'available',policy:account.data.policy}
-        :{status:'auth_unavailable',policy:{access:false,subscriptionLimit:{kind:'missing'}}};
+      const {policyState,recipientStatus}=runtimeContextFor(account);
       const sources=(await createSources(env).all()).filter(source=>
         source.enabled&&source.siteEnabled&&source.validationState==='verified');
       const availableSiteIds=new Set(sources.map(source=>source.siteId));
       const sites=(await createSources(env).listSites()).filter(site=>site.enabled&&availableSiteIds.has(site.id));
-      const rows=await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-        email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-        rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-        rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted,
-        config_version AS configVersion
-      FROM subscriptions WHERE owner_sub=? ORDER BY priority,created_at,id,deleted_at`).bind(owner).all();
+      const rows=await readSubscriptionRowsForList(env.DB,owner);
       const subscriptions=[];
-      const runtimes=computeSubscriptionRuntime(rows.results,policyState,account.ok?account.data.recipient.status:'unverified');
-      for(const row of rows.results)subscriptions.push(await subscriptionView(row,runtimes.get(row.id)));
+      const runtimes=computeSubscriptionRuntime(rows,policyState,recipientStatus);
+      for(const row of rows)subscriptions.push(await subscriptionView(row,runtimes.get(row.id)));
       const usage=subscriptions.filter(subscription=>subscription.deletedAt===null).length;
       return {
         subscriptions,
@@ -626,18 +582,11 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
       const policyResponse=await policyFor(subscription.ownerSub);
       if(!policyResponse.ok)return rssFailure('认证服务暂时不可用，请稍后重试',503,[['Retry-After','1']]);
       const policyState={status:'available',policy:policyResponse.policy};
-      const rows=await env.DB.prepare(`SELECT id,owner_sub AS ownerSub,name,requested_enabled AS requestedEnabled,priority,
-        email_mode AS emailMode,activated_at AS activatedAt,created_at AS createdAt,deleted_at AS deletedAt,
-        rss_token_generation AS rssTokenGeneration,rss_token_ciphertext AS rssTokenCiphertext,
-        rss_revoked_at AS rssRevokedAt,rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted,
-        config_version AS configVersion
-      FROM subscriptions WHERE owner_sub=?`).bind(subscription.ownerSub).all();
-      const runtimes=computeSubscriptionRuntime(rows.results,policyState);
+      const rows=await readRuntimeRowsForOwner(env.DB,subscription.ownerSub);
+      const runtimes=computeSubscriptionRuntime(rows,policyState);
       if(!runtimes.get(subscription.id)?.selected)return rssFailure('此订阅当前不能输出 RSS',403);
 
-      const targets=await env.DB.prepare(`SELECT source_id AS sourceId
-        FROM subscription_sources WHERE subscription_id=? AND removed_at IS NULL ORDER BY source_id`)
-        .bind(subscription.id).all();
+      const targets=await readSubscriptionTargetIds(env.DB,subscription.id);
       // RSS reads only the frozen public projection. It never selects readable
       // text or object keys, so historical entries stay bounded and file-free.
       const events=await env.DB.prepare(`SELECT e.id AS eventId,e.kind,e.ready_at AS readyAt,
@@ -666,7 +615,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
 
       const identity={
         v:1,
-        subscription:{id:subscription.id,name:subscription.name,targets:targets.results.map(target=>target.sourceId)},
+        subscription:{id:subscription.id,name:subscription.name,targets:targets.map(target=>target.sourceId)},
         events:events.results.map(event=>[
           event.eventId,event.kind,event.readyAt,event.revisionId,event.articleId,event.title,event.summary,
         ]),

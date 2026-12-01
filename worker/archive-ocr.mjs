@@ -2,11 +2,10 @@ import {OCR_MODELS,mistralOcr} from './mistral-ocr.mjs';
 import {TEXTIN_MODEL,TEXTIN_CACHE_VERSION,textinConfig} from './textin-ocr.mjs';
 import {pdfPages} from './pdf-text.mjs';
 import {aggregateOcrProjection,applyOcrEntries,validateOcrProjection} from './archive-ocr-view.mjs';
-import {cachedPdfText,reservePages} from './ocr-cache.mjs';
-import {storeTextObject} from './archive-objects.mjs';
+import {cachedPdfText} from './ocr-cache.mjs';
+import {reservePages} from './ocr-budget.mjs';
+import {archiveObjectKey,storeTextObject} from './archive-objects.mjs';
 import {launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
-import {WorkflowEntrypoint} from 'cloudflare:workers';
-import {createTaskRuntime,failOcrTask,finishOcrTask} from './task-runtime.mjs';
 import {sha} from './utils.mjs';
 
 export const OCR_PROCESSOR='textin-ocr';
@@ -289,7 +288,7 @@ async function updateCurrentProjection(env,descriptor,derived){
       FROM revision_requirements q WHERE q.revision_id=? ORDER BY q.slot_key`).bind(row.revision_id).all();
     const body=requirements.results.find(item=>item.kind==='body');
     if(!body?.object_hash)continue;
-    const bodyObject=await env.ARCHIVE.get(objectKeyFromHash(body.object_hash));
+    const bodyObject=await env.ARCHIVE.get(archiveObjectKey(body.object_hash));
     if(!bodyObject)throw new Error('Current projection body is unavailable');
     let text=await bodyObject.text();
     for(let attempt=0;attempt<5;attempt++){
@@ -317,7 +316,7 @@ async function updateCurrentProjection(env,descriptor,derived){
           continue;
         }
         if(!requirement.object_hash)throw new Error('Current projection OCR result is unavailable');
-        const output=await readOutputObject(env,objectKeyFromHash(requirement.object_hash));
+        const output=await readOutputObject(env,archiveObjectKey(requirement.object_hash));
         if(output.inputHash!==requirement.input_hash)throw new Error('Current projection OCR identity is invalid');
         entries.push({
           slotKey:requirement.slot_key,inputHash:requirement.input_hash,resultHash:requirement.object_hash,
@@ -346,7 +345,7 @@ async function updateCurrentProjection(env,descriptor,derived){
 
 async function readCurrentProjection(env,resultHash,requirements){
   const ocrRequirements=requirements.filter(requirement=>requirement.kind==='body_ocr');
-  const output=await readJsonObject(env,objectKeyFromHash(resultHash));
+  const output=await readJsonObject(env,archiveObjectKey(resultHash));
   if(Array.isArray(output.inputs)){
     return validateOcrProjection(output,ocrRequirements.map(requirement=>({
       slotKey:requirement.slot_key,inputHash:requirement.input_hash,filename:requirement.filename,
@@ -371,39 +370,4 @@ async function readOutputObject(env,key){
   if(!hashPattern.test(output?.inputHash??'')||!Array.isArray(output.pages)||!output.pages.length)
     throw new Error('Current projection OCR identity is invalid');
   return output;
-}
-
-function objectKeyFromHash(hash){
-  return `objects/sha256/${hash.slice(0,2)}/${hash}`;
-}
-
-export class ArchiveOcrWorkflow extends WorkflowEntrypoint{
-  async run(event,step){
-    const taskId=event.payload?.taskId,attempt=event.payload?.attempt;
-    if(!idPattern.test(taskId??'')||!Number.isSafeInteger(attempt)||attempt<1
-      ||event.instanceId!==`task-${taskId}-a${attempt}`)throw new Error('Invalid OCR task identity');
-    try{
-      const claimed=await step.do('mark-running',async()=>{
-        const result=await this.env.DB.batch([
-          this.env.DB.prepare(`UPDATE tasks SET state='running',updated_at=?
-            WHERE id=? AND attempt_no=? AND state IN ('starting','running')
-            AND EXISTS(SELECT 1 FROM task_attempts WHERE task_id=? AND attempt_no=? AND workflow_instance_id=?) RETURNING id`)
-            .bind(Date.now(),taskId,attempt,taskId,attempt,event.instanceId),
-          this.env.DB.prepare(`UPDATE task_attempts SET state='running' WHERE task_id=? AND attempt_no=?
-            AND workflow_instance_id=? AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND attempt_no=? AND state='running')`)
-            .bind(taskId,attempt,event.instanceId,taskId,attempt),
-        ]);
-        return result[0].results.length>0;
-      });
-      if(!claimed)return {superseded:true};
-      const result=await step.do('extract',{retries:{limit:0,delay:'30 seconds'},timeout:'10 minutes'},
-        ()=>processOcrTask(this.env,taskId,attempt));
-      await step.do('finish',()=>finishOcrTask(this.env,taskId,attempt,result));
-      await createTaskRuntime(this.env).dispatchDueOutbox().catch(()=>{});
-      return result;
-    }catch(error){
-      await failOcrTask(this.env,taskId,attempt,error);
-      throw error;
-    }
-  }
 }

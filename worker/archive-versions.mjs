@@ -1,3 +1,4 @@
+import {archiveObjectKey} from './archive-objects.mjs';
 import {readArchivedTables} from './reading-tables.mjs';
 import {sha} from './utils.mjs';
 import {readingExcerpt,readingTitleSql} from './reading.mjs';
@@ -178,7 +179,7 @@ export async function readRevision(env,articleId,revisionId,{current=false}={}){
   const {tableMarkupHash}=JSON.parse(row.sourceMetadata);
   // Older captures and migrated versions predate the compact markup hint.
   const tableKey=tableMarkupHash===undefined?rows.results.find(item=>item.kind==='snapshot')?.objectKey
-    :tableMarkupHash?objectKeyFromHash(tableMarkupHash):null;
+    :tableMarkupHash?archiveObjectKey(tableMarkupHash):null;
   const readingTables=readable?await readArchivedTables(env,tableKey,ocr?.htmlText||bodyText):[];
   const files=rows.results.filter(item=>item.kind==='attachment'||item.kind==='body_pdf');
   const attachments=files.map(item=>({id:`${revisionId}:${item.slotKey}`,name:item.name,filename:item.filename,
@@ -200,7 +201,7 @@ async function frozenRevisionBody(env,requirements){
   const entries=[];
   for(const requirement of requirements.filter(item=>item.kind==='body_ocr')){
     if(requirement.state!=='fulfilled'||!requirement.objectHash)continue;
-    const object=await env.ARCHIVE.get(objectKeyFromHash(requirement.objectHash));
+    const object=await env.ARCHIVE.get(archiveObjectKey(requirement.objectHash));
     if(!object)throw new Error('Frozen OCR result is unavailable');
     const output=await object.json();
     if(output?.inputHash!==requirement.inputHash||!Array.isArray(output.pages))throw new Error('Frozen OCR identity is invalid');
@@ -215,7 +216,7 @@ export async function revisionOcr(env,requirements,projection=null){
   if(!rows.length)return null;
   if(rows.some(item=>item.state!=='fulfilled'||!item.objectHash))return {status:'pending',model:env.PDF_OCR_MODEL??'textin-xparse-auto',htmlText:'',pages:[],updatedAt:null};
   if(projection?.ocrResultHash){
-    const object=await env.ARCHIVE.get(objectKeyFromHash(projection.ocrResultHash));
+    const object=await env.ARCHIVE.get(archiveObjectKey(projection.ocrResultHash));
     if(!object)throw new Error('Current projection OCR result is unavailable');
     const output=await object.json();
     if(Array.isArray(output?.inputs)){
@@ -234,7 +235,7 @@ export async function revisionOcr(env,requirements,projection=null){
   let model=env.PDF_OCR_MODEL??'textin-xparse-auto',updatedAt=null;
   const entries=[];
   for(const requirement of rows){
-    const object=await env.ARCHIVE.get(objectKeyFromHash(requirement.objectHash));
+    const object=await env.ARCHIVE.get(archiveObjectKey(requirement.objectHash));
     if(!object)throw new Error('Frozen OCR result is unavailable');
     const output=await object.json();
     if(output?.inputHash!==requirement.inputHash||!Array.isArray(output.pages))throw new Error('Frozen OCR identity is invalid');
@@ -244,10 +245,6 @@ export async function revisionOcr(env,requirements,projection=null){
       filename:requirement.filename,model:output.model??null,updatedAt:output.createdAt??null,pages:output.pages});
   }
   return {status:'complete',model,htmlText:'',pages:flattenOcrEntries(entries),updatedAt};
-}
-
-function objectKeyFromHash(hash){
-  return `objects/sha256/${hash.slice(0,2)}/${hash}`;
 }
 
 export async function revisionArtifact(env,articleId,revisionId,{filename,kind}){

@@ -27,7 +27,7 @@ test('mixed PDF OCR is cached, adopted per revision, and reconciles out of order
     stdin:{contents:`
       import {createArchive} from './worker/archive.mjs';
       import {createCollector} from './worker/collect.mjs';
-      import {ArchiveOcrWorkflow} from './worker/archive-ocr.mjs';
+      import {ArchiveOcrWorkflow} from './worker/archive-ocr-workflow.mjs';
       import {readRevision} from './worker/archive-versions.mjs';
       import {handleFeedJobs} from './worker/task-runtime.mjs';
       import {redoArchiveOcr} from './worker/archive-ocr.mjs';

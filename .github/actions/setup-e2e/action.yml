@@ -7,10 +7,16 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: auth
+      shell: bash
+      run: |
+        read -r revision < e2e/auth-revision.txt
+        [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@v4
       with:
         repository: cqu-moe/auth
-        ref: 9cbfed93dcd73b626c6e9d7f0b663ce679c0d1bd
+        ref: ${{ steps.auth.outputs.revision }}
         path: .e2e/auth-checkout
         persist-credentials: false
     - uses: pnpm/action-setup@v4

@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { assertSelectedAttemptCleanup, auditNativeAttempts, exportPublic, publishRunEvidence, discoverNativeTests, recordPrivateChildOutput } from './evidence.mjs';
 
-import { AUTH_E2E_COMMIT, FEED_E2E_BASE_COMMIT, setFeedEntitlements, startFeedRuntime } from './runtime.mjs';
+import { FEED_E2E_BASE_COMMIT, setFeedEntitlements, startFeedRuntime } from './runtime.mjs';
 
 const authInput = process.env.FEED_E2E_AUTH_CHECKOUT;
 const suite = process.env.FEED_E2E_SUITE || 'reader';
@@ -20,8 +20,9 @@ if (!isChild(outputRoot, authDir) || !isChild(await realpath(outputRoot), await 
 for (const path of ['node_modules', 'frontend/node_modules']) {
   if (!isChild(await realpath(authDir), await realpath(join(authDir, path)))) throw new Error('Auth dependencies must be private copies, not links to another checkout');
 }
+const expectedAuth = (await readFile(new URL('./auth-revision.txt', import.meta.url), 'utf8')).trim();
 const authCommit = git(['-C', authDir, 'rev-parse', 'HEAD']);
-if (authCommit !== AUTH_E2E_COMMIT) throw new Error(`Auth commit must be ${AUTH_E2E_COMMIT}`);
+if (authCommit !== expectedAuth) throw new Error(`Auth commit must be ${expectedAuth}`);
 if (git(['-C', authDir, 'status', '--porcelain'])) throw new Error('Pinned Auth checkout must remain clean');
 const feedCommit = git(['rev-parse', 'HEAD']);
 execFileSync('git', ['merge-base', '--is-ancestor', FEED_E2E_BASE_COMMIT, feedCommit]);
@@ -260,7 +261,7 @@ async function sourceDigest() {
   const paths = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' }).split('\0').filter(Boolean).sort();
   const hashes = [];
   for (const path of paths) {
-    if (!/^(src\/|worker\/|e2e\/|public\/|scripts\/|migrations\/|tests\/helpers\/mixed-pdf\.mjs$|tsconfig|e2e\.config|package\.json|pnpm-|\.github\/|\.design\/|\.nvmrc|vite\.config|index\.html)/.test(path)) continue;
+    if (!/^(src\/|worker\/|crawler\/|shared\/|wrangler\.jsonc$|e2e\/|public\/|scripts\/|migrations\/|tests\/helpers\/mixed-pdf\.mjs$|tsconfig|e2e\.config|package\.json|pnpm-|\.github\/|\.design\/|\.nvmrc|vite\.config|index\.html)/.test(path)) continue;
     try { hashes.push([path, sha(await readFile(path))]); }
     catch (error) { if (error.code !== 'ENOENT') throw error; hashes.push([path, null]); }
   }

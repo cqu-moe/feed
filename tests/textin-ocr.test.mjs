@@ -151,6 +151,78 @@ test('TextIn OCR rejects oversized responses before JSON parsing',async()=>{
   });
 });
 
+test('TextIn OCR bounds streamed responses, cancels the reader, and preserves raw bytes before decoding',async()=>{
+  let cancelled=false;
+  const stream=new ReadableStream({
+    start(controller){
+      controller.enqueue(new TextEncoder().encode('{"code":200'));
+      controller.enqueue(new Uint8Array(24*1024*1024));
+    },
+    cancel(){cancelled=true;},
+  });
+  await withFetch(async()=>new Response(stream),async()=>{
+    await assert.rejects(() => textinOcr(env,{bytes:pdf,pages:[0]}),/exceeds 24 MiB/);
+  });
+  assert.equal(cancelled,true);
+
+  const rawBodies=[];
+  await withFetch(async()=>new Response(new Uint8Array([0xff,0xfe])),async()=>{
+    await assert.rejects(
+      () => textinOcr(env,{bytes:pdf,pages:[0],onRawBody:async bytes=>{rawBodies.push(bytes);}}),
+      /invalid JSON/,
+    );
+  });
+  assert.equal(rawBodies.length,1);
+  assert.deepEqual(rawBodies[0],new Uint8Array([0xff,0xfe]));
+
+  for(const body of ['not json','{"code":200,}']){
+    await withFetch(async()=>new Response(body),async()=>{
+      await assert.rejects(() => textinOcr(env,{bytes:pdf,pages:[0]}),/invalid JSON/);
+    });
+  }
+});
+
+test('TextIn OCR accepts typed-array views and keeps provider-specific byte errors',async()=>{
+  const payload=successfulPayload();
+  await withFetch(async()=>Response.json(payload),async()=>{
+    const padded=new Uint8Array(pdf.byteLength+8);
+    padded.set(pdf,4);
+    const result=await textinOcr(env,{bytes:padded.subarray(4,4+pdf.byteLength),pages:[0,1,3]});
+    assert.deepEqual(result.pages.map(page=>page.index),[0,1,3]);
+  });
+
+  await assert.rejects(
+    () => textinOcr(env,{bytes:'not bytes',pages:[0]}),
+    /^Error: TextIn OCR bytes must be an ArrayBuffer or typed array$/,
+  );
+  const emptyView=new Uint8Array(0);
+  await assert.rejects(() => textinOcr(env,{bytes:emptyView,pages:[0]}),/PDF is empty/);
+});
+
+test('TextIn OCR Markdown plain text keeps escaped table separators and decodes entities without provider escaping',async()=>{
+  const payload=successfulPayload();
+  payload.data.pages=[{page_number:1,status:'Success',element_ids:['md-1']}];
+  payload.data.elements=[{
+    element_id:'md-1',type:'NarrativeText',page_number:1,
+    text:'# 标题\n\n> 引用 **粗体** *斜体* ~~删除~~ `代码`\n\n- 列表项 [链接](https://example.com/a) ![图片](img.png)\n1. 有序项 <b>粗体</b> &lt;安全&gt; &amp; &#39;引号&#39; &#x4e2d;',
+    metadata:{},
+  }];
+  payload.data.success_count=1;
+  payload.data.metadata.page_count=1;
+  const result=parseTextinResult(payload,{pages:[0]});
+  assert.equal(result.pages[0].markdown,'# 标题 &gt; 引用 **粗体** *斜体* ~~删除~~ `代码` - 列表项 [链接](https://example.com/a) ![图片](img.png) 1. 有序项 &lt;b&gt;粗体&lt;/b&gt; &amp;lt;安全&amp;gt; &amp;amp; &amp;#39;引号&amp;#39; &amp;#x4e2d;');
+  assert.equal(result.pages[0].text,'标题 > 引用 粗体 斜体 删除 代码 - 列表项 链接 1. 有序项 <b>粗体</b> <安全> &amp; \'引号\' 中');
+});
+
+test('TextIn OCR applies its own backslash unescaping before pipe removal',()=>{
+  const payload=successfulPayload();
+  payload.data.pages=[{page_number:1,status:'Success',element_ids:['esc-1']}];
+  payload.data.elements=[{element_id:'esc-1',type:'NarrativeText',page_number:1,text:'A \\| B \\\\ C',metadata:{}}];
+  payload.data.success_count=1;
+  payload.data.metadata.page_count=1;
+  assert.equal(parseTextinResult(payload,{pages:[0]}).pages[0].text,'A \\ B \\\\ C');
+});
+
 function successfulPayload(){
   return {
     code:200,

@@ -1,10 +1,11 @@
 import {createMail} from './notification-mail.mjs';
 import {Buffer} from 'node:buffer';
-import {json} from './utils.mjs';
+import {json,ValidationError} from './utils.mjs';
 import {adminAuthorizationError} from './auth.mjs';
 import {createArchive} from './archive.mjs';
+import {isRecord} from '../shared/json-record.mjs';
 import {createSources} from './sources.mjs';
-import {createTaskRuntime,ValidationError,requireCrawlRuntime} from './task-runtime.mjs';
+import {createTaskRuntime,requireCrawlRuntime} from './task-runtime.mjs';
 import {repairPdfText} from './pdf-text.mjs';
 import {createNotifications} from './notifications.mjs';
 import {createArchiveMigration,MigrationConflictError,MigrationNotFoundError,MigrationValidationError} from './archive-migration.mjs';
@@ -58,7 +59,7 @@ export async function internalRoute(request,env,ctx){
         return json({error:'Archive recheck runtime is disabled'},503);
       let payload;
       try{payload=await readJson(request);}catch{return json({error:'Invalid JSON'},400);}
-      if(!payload||typeof payload!=='object'||Array.isArray(payload)
+      if(!isRecord(payload)
         ||Object.keys(payload).some(key=>key!=='limit'))return json({error:'limit is required'},400);
       const limit=payload.limit??20;
       if(!Number.isSafeInteger(limit)||limit<1||limit>100)return json({error:'limit must be an integer from 1 to 100'},400);
@@ -212,14 +213,14 @@ export async function internalRoute(request,env,ctx){
     if(request.method==='POST'&&url.pathname==='/internal/capture-tasks'){
       let payload;
       try{payload=await request.json();}catch{return json({error:'Invalid JSON'},400);}
-      if(!payload||typeof payload!=='object'||Array.isArray(payload)||Object.keys(payload).some(key=>!['articleId','requestId'].includes(key)))return json({error:'articleId and requestId are required'},400);
+      if(!isRecord(payload)||Object.keys(payload).some(key=>!['articleId','requestId'].includes(key)))return json({error:'articleId and requestId are required'},400);
       try{
         const submitted=await runtime.submitCapture(payload);
         // The committed task is accepted even if the Queue is temporarily unavailable.
         await runtime.dispatchDueOutbox().catch(()=>{});
         return json(submitted,202);
       }catch(error){
-        if(error instanceof ValidationError)return json({error:error.message},error.message==='Article not found'?404:400);
+        if(error instanceof ValidationError)return json({error:error.message},error.status);
         throw error;
       }
     }
@@ -276,7 +277,7 @@ export async function internalRoute(request,env,ctx){
     if(request.method==='POST'){
       let payload={};
       try{payload=await request.json();}catch{}
-      if(!payload||typeof payload!=='object'||Array.isArray(payload)
+      if(!isRecord(payload)
         ||Object.keys(payload).some(key=>!['model','publish'].includes(key)))return json({error:'Invalid OCR redo request'},400);
       const submitted=await archive.extract(archiveOcrArticle[1],payload);
       await createTaskRuntime(env).dispatchDueOutbox().catch(()=>{});
@@ -318,19 +319,17 @@ export async function internalRoute(request,env,ctx){
 
 async function readJson(request){
   const bytes=new Uint8Array(await request.arrayBuffer());
-  if(bytes.byteLength>65536)throw validationJsonError('JSON body too large');
-  try{return JSON.parse(new TextDecoder().decode(bytes));}catch{throw validationJsonError('Invalid JSON');}
+  if(bytes.byteLength>65536)throw new ValidationError('JSON body too large');
+  try{return JSON.parse(new TextDecoder().decode(bytes));}catch{throw new ValidationError('Invalid JSON');}
 }
 
 function validationResponse(error){
-  if(error?.name==='ValidationError'||error?.name==='NotificationError')return json({error:error.message},error.status??400);
+  if(error instanceof ValidationError||error?.name==='NotificationError')return json({error:error.message},error.status??400);
   throw error;
 }
 
-function validationJsonError(message){const error=new Error(message);error.name='ValidationError';return error;}
-
 function operationsResponse(error){
-  if(error instanceof OperationsError||error instanceof ValidationError||error?.name==='ValidationError')
-    return json({error:error.message},error.status??400);
+  if(error instanceof OperationsError||error instanceof ValidationError)
+    return json({error:error.message},error.status);
   throw error;
 }

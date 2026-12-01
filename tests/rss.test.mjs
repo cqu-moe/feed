@@ -127,6 +127,25 @@ test('a valid private RSS emits dated historical and update events with stable i
     const repeatXml = await repeat.text();
     assert.deepEqual(items(repeatXml).map(item => extract(item, 'guid')).sort(), items(xml).map(item => extract(item, 'guid')).sort());
 
+    // The ETag identity carries the subscription's current target ids. A real
+    // target edit must change it, and a column rename must leave it untouched.
+    const db = await mf.getD1Database('DB', 'feed');
+    await db.prepare("UPDATE sources SET name=?,updated_at=123 WHERE id='jwc'").bind('改名后的教务处栏目').run();
+    assert.equal(await rssEtag(mf, rssUrl), etag, 'a source display rename is not part of the RSS identity');
+    const retargeted = await subscriptionCall(mf, `/api/subscriptions/${created.body.subscription.id}`, {
+      cookie, method: 'PATCH', origin: feedOrigin,
+      body: {
+        requestId: 'retarget-rss-after-read', expectedVersion: 1, name: '私有 RSS',
+        sourceIds: ['jwc', 'intex'], emailMode: 'off', requestedEnabled: true, priority: 100,
+      },
+    });
+    assert.equal(retargeted.status, 200, JSON.stringify(retargeted.body));
+    assert.deepEqual(retargeted.body.subscription.targetSourceIds, ['intex', 'jwc']);
+    const retargetedEtag = await rssEtag(mf, rssUrl);
+    assert.notEqual(retargetedEtag, etag, 'adding a target changes the RSS identity');
+    assert.equal((await mf.dispatchFetch(rssUrl, { headers: { 'If-None-Match': etag } })).status, 200);
+    assert.equal((await mf.dispatchFetch(rssUrl, { headers: { 'If-None-Match': retargetedEtag } })).status, 304);
+
     await setPolicyService({ outage: true, policyCalls: 0 });
     const unknownDuringOutage = await mf.dispatchFetch(`${feedOrigin}/rss?token=not-the-current-token`);
     if (unknownDuringOutage.status !== 404) {
@@ -145,13 +164,13 @@ test('a valid private RSS emits dated historical and update events with stable i
     assert.equal((await mf.dispatchFetch(rssUrl)).status, 403);
     await setPolicy('rss-reader', { access: true, limit: { kind: 'limited', value: 1 } });
     await setRecipient('rss-reader', { status: 'unverified' });
-    assert.equal((await mf.dispatchFetch(rssUrl, { headers: { 'If-None-Match': etag } })).status, 304);
+    assert.equal((await mf.dispatchFetch(rssUrl, { headers: { 'If-None-Match': retargetedEtag } })).status, 304);
 
     const rotate = await subscriptionCall(mf, `/api/subscriptions/${created.body.subscription.id}/rss/rotate`, {
       cookie,
       method: 'POST',
       origin: feedOrigin,
-      body: { requestId: 'rotate-rss-after-read', expectedVersion: 1 },
+      body: { requestId: 'rotate-rss-after-read', expectedVersion: retargeted.body.subscription.version },
     });
     assert.equal(rotate.status, 200, JSON.stringify(rotate.body));
     assert.equal((await mf.dispatchFetch(rssUrl)).status, 404);

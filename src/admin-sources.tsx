@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/json-record.mjs';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import {
@@ -108,10 +109,6 @@ const sourceDefaults = {
   timezone: 'Asia/Shanghai',
 };
 const supportedTimeZones = Intl.supportedValuesOf('timeZone');
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function requiredString(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value) throw new Error(`${label}接口结构不匹配。`);

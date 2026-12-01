@@ -1,3 +1,5 @@
+import {isRecord} from '../shared/json-record.mjs';
+
 const apiBase='https://api.resend.com';
 const providerTimeoutMs=30_000;
 
@@ -34,13 +36,13 @@ export function createResendProvider(env,{fetch=globalThis.fetch,now=()=>Date.no
   function sendPayload(snapshot,idempotencyKey){
     if(typeof idempotencyKey!=='string'||idempotencyKey.length<1||idempotencyKey.length>256)
       throw invalidRequest('Invalid idempotency key');
-    if(!snapshot||typeof snapshot!=='object'||Array.isArray(snapshot))throw invalidRequest('Invalid mail snapshot');
+    if(!isRecord(snapshot))throw invalidRequest('Invalid mail snapshot');
     for(const key of ['from','to','subject','html','text']){
       if(typeof snapshot[key]!=='string'||!snapshot[key])throw invalidRequest('Invalid mail snapshot');
     }
     if(!Array.isArray(snapshot.tags))throw invalidRequest('Invalid mail tags');
     const tags=snapshot.tags.map(tag=>{
-      if(!tag||typeof tag!=='object'||Array.isArray(tag)
+      if(!isRecord(tag)
         ||typeof tag.name!=='string'||typeof tag.value!=='string')
         throw invalidRequest('Invalid mail tags');
       return {name:tag.name,value:tag.value};

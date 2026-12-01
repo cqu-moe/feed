@@ -1,6 +1,6 @@
 import {bounded} from './utils.mjs';
 import {handoffOrReleaseSiteExecution} from './site-scheduler.mjs';
-import {createTaskRuntime} from './task-runtime.mjs';
+import {createOutboxDispatcher} from './outbox-dispatch.mjs';
 import {articleNavigationUrl} from './source-url.mjs';
 
 function siteIdentity(source){
@@ -35,7 +35,7 @@ export async function scrape(env,url,options={}){
         method:'POST',body:JSON.stringify({jobId,stop,...(siteAdmission?{generation:siteAdmission.generation}:{})}),
         signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json'},
       })).catch(()=>{});
-      if(outboxId)await createTaskRuntime(env).dispatchOutbox(outboxId).catch(()=>false);
+      if(outboxId)await createOutboxDispatcher(env).dispatchOutbox(outboxId).catch(()=>false);
     }
     const text=new TextDecoder().decode(bytes);
     let result;

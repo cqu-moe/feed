@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/json-record.mjs';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { Alert, AlertDescription, AlertTitle, Button, PageState } from '@cqu-moe/ui';
@@ -82,10 +83,6 @@ const reasonLabels: Record<string, string> = {
   network: '网络中断，提交结果待确认',
   timeout: '提交超时，结果待确认',
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function parseMailMessage(value: unknown): MailMessage {
   if (!isRecord(value)) throw new Error('邮件列表不完整。');

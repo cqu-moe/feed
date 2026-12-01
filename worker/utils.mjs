@@ -65,3 +65,16 @@ export async function reserveBudget(env, kind, limit) {
   if (!row) throw new Error(`${kind} daily budget reached (${limit})`);
   return row.used;
 }
+
+export class ValidationError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.name = 'ValidationError';
+    this.status = status;
+  }
+}
+
+export function clampedInteger(value,fallback,min,max){
+  const number=Number(value);
+  return Number.isSafeInteger(number)?Math.min(max,Math.max(min,number)):fallback;
+}

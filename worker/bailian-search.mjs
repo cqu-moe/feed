@@ -1,6 +1,6 @@
 import {createBailianClient} from './bailian-client.mjs';
 import {lookupSearchDocuments} from './bailian-sync.mjs';
-import {linkedTitleCards,relatedArticleCards} from './archive-api.mjs';
+import {articlePageSize,linkedTitleCards,relatedArticleCards,relatedCandidateLimit} from './article-read-queries.mjs';
 import {json} from './utils.mjs';
 
 const clean=text=>text.replace(/^#{1,6}\s+.*$/gm,'').replace(/\s+/gu,' ').trim();
@@ -42,12 +42,12 @@ function excerpt(content,query){
 
 let cooldownUntil=0; // Per Worker isolate; distributed quota is enforced by the provider.
 export async function bailianSearch(env,query,filters){
-  const linked=(await linkedTitleCards(env,filters,query)).slice(0,20);
-  const results=articles=>json({articles,total:articles.length,page:1,pageSize:20,searchKind:'related'});
-  if(linked.length===20)return results(linked);
+  const linked=await linkedTitleCards(env,filters,query);
+  const results=articles=>json({articles,total:articles.length,page:1,pageSize:articlePageSize,searchKind:'related'});
+  if(linked.length===articlePageSize)return results(linked);
   try{
     if(Date.now()<cooldownUntil)throw new Error('Cooling down');
-    const hits=(await createBailianClient(env).search({query,tagGroups:filters.tagGroups})).slice(0,100);
+    const hits=(await createBailianClient(env).search({query,tagGroups:filters.tagGroups})).slice(0,relatedCandidateLimit);
     const docs=await lookupSearchDocuments(env,[...new Set(hits.map(h=>h.fileId))]);
     const byFile=new Map(docs.map(d=>[d.fileId,d]));
     const cards=await relatedArticleCards(env,filters,[...new Set(docs.map(d=>d.articleId))]);
@@ -61,7 +61,7 @@ export async function bailianSearch(env,query,filters){
       const match=await sourceLink(env,doc,content,quote);
       articles.push({...card,excerpt:display,match});
       byArticle.delete(doc.articleId);
-      if(articles.length===20)break;
+      if(articles.length===articlePageSize)break;
     }
     console.info(JSON.stringify({event:'bailian_search',outcome:'ok',results:articles.length}));
     return results(articles);
