@@ -6,6 +6,7 @@
 - `docs/operations.md`：Cloudflare、Auth、迁移、额度与运维。
 - `docs/ci-cd.md`：GitHub 检查、Cloudflare Git Connector 和发布验证；日常部署 push 到 main。
 - `docs/acceptance.md`：实际验收证据与未验证事项。
+- 跨模块改动先查[当前架构与数据所有权](docs/architecture/current.md)，按[架构治理记录](docs/architecture/progress.md)认领互不冲突的批次。
 - `worker/workflow.mjs`、`discovery.mjs`、`collect.mjs`：云任务与存档。
 - `worker/page-action.mjs`、`bridge*.mjs`：按站 Container 源站浏览器与临时 OCR/上传桥接。保留 origin、HMAC、有效期、文件签名和额度校验。
 - `worker/auth.mjs`：独立 BFF 会话。阅读 API、R2 文件、截图、快照实时检查 `feed.access`；`/internal/*` 管理 API 复用会话并实时检查 Auth 的 `feed.admin`，写请求校验 Feed Origin，无共享 token 回退。
