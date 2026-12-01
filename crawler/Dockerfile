@@ -15,6 +15,18 @@ ENV CHROME_EXECUTABLE=/opt/chrome/chrome-linux64/chrome
 WORKDIR /app
 COPY browser.mjs direct-pdf.mjs scrape.mjs article-content.mjs list-state.mjs server.mjs ./
 USER node
+# Load the packaged runtime entry and verify its initial health response. The
+# server keeps the event loop alive, so an explicit exit ends the probe.
+RUN node --import ./server.mjs --input-type=module <<'PROBE'
+import assert from 'node:assert/strict';
+
+const response = await fetch('http://127.0.0.1:8080/health', {
+  signal: AbortSignal.timeout(10000),
+});
+assert.equal(response.status, 200);
+assert.deepEqual(await response.json(), { ready: true, busy: false });
+process.exit(0);
+PROBE
 # Exercise real Chrome process cleanup while building the Linux image. The test
 # file is mounted only for this step and is not shipped in the runtime image.
 RUN --mount=type=bind,source=browser.test.mjs,target=/app/browser.test.mjs \
