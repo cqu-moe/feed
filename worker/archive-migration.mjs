@@ -4,6 +4,7 @@ import {cleanError,sha,fileKind} from './utils.mjs';
 import {reconcileRevision} from './archive-reconcile.mjs';
 import {fingerprintContent} from './archive-fingerprint.mjs';
 import {pdfPages} from './pdf-text.mjs';
+import {isRecord} from '../shared/json-record.mjs';
 
 const RUN_ID='mvp-v1';
 const idPattern=/^[a-f0-9]{24}$/;
@@ -939,7 +940,7 @@ function emptyReport(){
 }
 
 function validateRequest(payload){
-  if(!payload||typeof payload!=='object'||Array.isArray(payload)
+  if(!isRecord(payload)
     ||Object.keys(payload).some(key=>!['requestId','batchSize'].includes(key))||!('requestId' in payload))
     throw new MigrationValidationError('requestId and batchSize are required');
   if(!requestPattern.test(payload.requestId??''))throw new MigrationValidationError('requestId must contain 8-100 URI-safe characters');

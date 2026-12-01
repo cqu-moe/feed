@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import { feedAccountStatus } from "./feed-auth-client.mjs";
+import { isRecord } from "../shared/json-record.mjs";
 
 const SESSION_COOKIE = "__Host-feed_session";
 const LOGIN_COOKIE = "__Host-feed_login";
@@ -192,7 +193,7 @@ async function requestJson(env, url, init) {
   if (!response.ok) {
     throw new OAuthRequestError(response.status, body && typeof body === "object" ? body.error : null);
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
+  if (!isRecord(body)) {
     throw new AuthUnavailableError("invalid_auth_response");
   }
   return body;

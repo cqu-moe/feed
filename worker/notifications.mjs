@@ -1,3 +1,4 @@
+import {isRecord} from '../shared/json-record.mjs';
 import {sha} from './utils.mjs';
 import {createFeedAuthClient} from './feed-auth-client.mjs';
 import {computeSubscriptionRuntime,runtimeContextFor} from './subscription-runtime.mjs';
@@ -123,13 +124,13 @@ export function createNotifications(env,{now=()=>Date.now()}={}){
 
   async function verifyDate(eventId,command){
     if(!idPattern.test(eventId??''))throw validationError('Invalid content event id',400);
-    if(!command||typeof command!=='object'||Array.isArray(command))throw validationError('Invalid date verification command',400);
+    if(!isRecord(command))throw validationError('Invalid date verification command',400);
     const sourceId=command.sourceId;
     if(!/^[A-Za-z0-9_-]{1,64}$/.test(sourceId??''))throw validationError('Invalid event source',400);
     if(!/^[A-Za-z0-9._:-]{8,100}$/.test(command.requestId??''))throw validationError('Invalid date verification request id',400);
     if(typeof command.verifiedBy!=='string'||!/^\S.{0,79}$/.test(command.verifiedBy))
       throw validationError('Invalid verified operator',400);
-    if(!command.evidence||typeof command.evidence!=='object'||Array.isArray(command.evidence))
+    if(!isRecord(command.evidence))
       throw validationError('Date verification evidence is required',400);
 
     const current=await eventWithSources(eventId);
@@ -601,7 +602,7 @@ function localDay(value,timezone){
 }
 
 function parseMatchMessage(payload){
-  if(!payload||typeof payload!=='object'||Array.isArray(payload)||payload.v!==1||payload.type!=='match-source'
+  if(!isRecord(payload)||payload.v!==1||payload.type!=='match-source'
     ||!idPattern.test(payload.taskId??'')||!idPattern.test(payload.eventId??''))
     throw validationError('Invalid match message',400);
   if(!/^[A-Za-z0-9_-]{1,64}$/.test(payload.sourceId??''))throw validationError('Invalid match source',400);

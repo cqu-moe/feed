@@ -2,6 +2,7 @@ import {sendPersistedOutbox} from './outbox-dispatch.mjs';
 import {clampedInteger,cleanError} from './utils.mjs';
 import {requireCrawlRuntime} from './task-runtime.mjs';
 import {admitDiscovery} from './backfill-control.mjs';
+import {isRecord} from '../shared/json-record.mjs';
 
 const idPattern=/^[a-f0-9]{24}$/;
 const topics=['feed-jobs','feed-events','feed-mail'];
@@ -357,7 +358,7 @@ function taskKind(row){
 }
 
 function validateReplay(input){
-  if(!input||typeof input!=='object'||Array.isArray(input)
+  if(!isRecord(input)
     ||Object.keys(input).some(key=>!['outboxId','topic'].includes(key))
     ||!idPattern.test(input.outboxId??'')||!topics.includes(input.topic))
     throw operationsError('outboxId and a known topic are required');
@@ -370,7 +371,7 @@ function operationsError(message,status=400){
 function parseIdentity(value){
   try{
     const payload=JSON.parse(value);
-    return payload&&typeof payload==='object'&&!Array.isArray(payload)?payload:null;
+    return isRecord(payload)?payload:null;
   }catch{return null;}
 }
 

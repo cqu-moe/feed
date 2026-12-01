@@ -1,4 +1,5 @@
 import {markdownToPlainText,ocrBytes,readBoundedJson} from './ocr-provider-shared.mjs';
+import {isRecord} from '../shared/json-record.mjs';
 
 export const TEXTIN_MODEL = 'textin-xparse-auto';
 export const TEXTIN_CACHE_VERSION = 'v1';
@@ -71,11 +72,11 @@ export async function textinOcr(env, {bytes, pages, onRawResponse, onRawBody}) {
 
 export function parseTextinResult(payload, {pages}) {
   const requestedPages = validatePages(pages);
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('TextIn OCR returned a non-object response');
+  if (!isRecord(payload)) throw new Error('TextIn OCR returned a non-object response');
   if (payload.code !== 200) throw providerError(payload, null);
 
   const data = payload.data;
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('TextIn OCR response is missing data');
+  if (!isRecord(data)) throw new Error('TextIn OCR response is missing data');
   if (typeof data.schema_version !== 'string' || !data.schema_version) throw new Error('TextIn OCR response is missing schema_version');
   if (!Array.isArray(data.elements)) throw new Error('TextIn OCR response is missing elements');
   if (!Array.isArray(data.pages)) throw new Error('TextIn OCR response is missing pages');
@@ -85,7 +86,7 @@ export function parseTextinResult(payload, {pages}) {
   }
 
   const metadata = data.metadata;
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('TextIn OCR response is missing metadata');
+  if (!isRecord(metadata)) throw new Error('TextIn OCR response is missing metadata');
   const totalSourcePages = metadata.page_count;
   if (!Number.isSafeInteger(totalSourcePages) || totalSourcePages <= 0) throw new Error('TextIn OCR metadata.page_count is invalid');
   if (totalSourcePages < Math.max(...requestedPages) + 1) throw new Error('TextIn OCR requested page exceeds metadata.page_count');
@@ -175,7 +176,7 @@ function validateReturnedPages(pages, requestedPages) {
   const requested = new Set(requestedPages.map(page => page + 1));
   const records = new Map();
   for (const page of pages) {
-    if (!page || typeof page !== 'object' || Array.isArray(page)) throw new Error('TextIn OCR returned an invalid page');
+    if (!isRecord(page)) throw new Error('TextIn OCR returned an invalid page');
     const pageNumber = page.page_number;
     if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > 100) throw new Error('TextIn OCR returned an invalid page_number');
     if (records.has(pageNumber)) throw new Error(`TextIn OCR page ${pageNumber} is duplicated`);
@@ -197,7 +198,7 @@ function validateElements(elements, pageRecords) {
   const idsByPage = new Map();
   for (const [pageNumber, page] of pageRecords) idsByPage.set(pageNumber, new Set(page.element_ids));
   for (const element of elements) {
-    if (!element || typeof element !== 'object' || Array.isArray(element)) throw new Error('TextIn OCR returned an invalid element');
+    if (!isRecord(element)) throw new Error('TextIn OCR returned an invalid element');
     if (typeof element.element_id !== 'string' || !element.element_id) throw new Error('TextIn OCR element is missing element_id');
     if (elementsById.has(element.element_id)) throw new Error(`TextIn OCR element ${element.element_id} is duplicated`);
     if (typeof element.type !== 'string' || !element.type) throw new Error(`TextIn OCR element ${element.element_id} is missing type`);
@@ -242,7 +243,7 @@ function elementToMarkdown(element) {
 }
 
 function tableToGfm(table, elementId) {
-  if (!table || typeof table !== 'object' || Array.isArray(table)) {
+  if (!isRecord(table)) {
     throw new Error(`TextIn OCR table ${elementId} is missing table_structure`);
   }
   const rows = table.rows;
@@ -253,7 +254,7 @@ function tableToGfm(table, elementId) {
   if (!Array.isArray(table.cells) || table.cells.length === 0) throw new Error(`TextIn OCR table ${elementId} has no cells`);
   const grid = Array.from({length: rows}, () => Array.from({length: cols}, () => null));
   for (const cell of table.cells) {
-    if (!cell || typeof cell !== 'object' || Array.isArray(cell)) throw new Error(`TextIn OCR table ${elementId} has an invalid cell`);
+    if (!isRecord(cell)) throw new Error(`TextIn OCR table ${elementId} has an invalid cell`);
     const row = cell.row;
     const col = cell.col;
     const rowSpan = cell.row_span ?? 1;

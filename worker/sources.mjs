@@ -4,6 +4,7 @@ import {backfillEnabledSql,readBackfillControl} from './backfill-control.mjs';
 import staticSources from './sources.json';
 import {savedDiscoveryPage} from './discovery-journal.mjs';
 import {verifySource} from './source-validation.mjs';
+import {isRecord} from '../shared/json-record.mjs';
 import {verifySiteExecution} from './site-scheduler.mjs';
 import {launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
 import {articleSourceAssociationStatements} from './notifications.mjs';
@@ -605,7 +606,7 @@ function sourceFromStatic(source){
 }
 
 async function parseSourceCommand(env,command,{forCreate}){
-  if(!command||typeof command!=='object'||Array.isArray(command))throw validationError('Invalid source command');
+  if(!isRecord(command))throw validationError('Invalid source command');
   const name=requiredText(command.name,'name',80);
   const listUrl=parseHttpsUrl(command.listUrl,'listUrl');
   const articlePattern=requiredText(command.articlePattern,'articlePattern',500);

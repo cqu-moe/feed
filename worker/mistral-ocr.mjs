@@ -1,4 +1,5 @@
 import {markdownToPlainText,ocrBytes,readBoundedJson} from './ocr-provider-shared.mjs';
+import {isRecord} from '../shared/json-record.mjs';
 
 export const OCR_MODELS = Object.freeze({
   'mistral-ocr-2512': { label: 'OCR 3', usdPerPage: 0.002 },
@@ -63,10 +64,10 @@ export async function mistralOcr(env, { bytes, pages, model }) {
   if (!response.ok) {
     throw new Error(`Mistral OCR HTTP ${response.status}: ${providerError(payload).slice(0, 300)}`);
   }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Mistral OCR returned a non-object response');
+  if (!isRecord(payload)) throw new Error('Mistral OCR returned a non-object response');
 
   const usageInfo = payload.usage_info;
-  if (!usageInfo || typeof usageInfo !== 'object' || Array.isArray(usageInfo)) throw new Error('Mistral OCR response is missing usage_info');
+  if (!isRecord(usageInfo)) throw new Error('Mistral OCR response is missing usage_info');
   if (!Number.isSafeInteger(usageInfo.pages_processed) || usageInfo.pages_processed <= 0 || usageInfo.pages_processed > 100) {
     throw new Error('Mistral OCR usage_info.pages_processed is invalid');
   }
@@ -81,7 +82,7 @@ export async function mistralOcr(env, { bytes, pages, model }) {
 
   const returnedIndices = new Set();
   for (const page of payload.pages) {
-    if (!page || typeof page !== 'object' || Array.isArray(page)) throw new Error('Mistral OCR returned an invalid page');
+    if (!isRecord(page)) throw new Error('Mistral OCR returned an invalid page');
     if (!Number.isSafeInteger(page.index) || page.index < 0) throw new Error('Mistral OCR returned an invalid page index');
     if (returnedIndices.has(page.index)) throw new Error(`Mistral OCR page ${page.index} is duplicated`);
     if (!seenPages.has(page.index)) throw new Error(`Mistral OCR returned out-of-range page ${page.index}`);

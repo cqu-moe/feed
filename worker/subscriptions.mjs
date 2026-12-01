@@ -1,3 +1,4 @@
+import {isRecord} from '../shared/json-record.mjs';
 import {json,sha} from './utils.mjs';
 import {
   readSubscriptionRequest,
@@ -45,7 +46,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
   }
 
   async function readCommand(body){
-    if(!body||typeof body!=='object'||Array.isArray(body))throw validationFailure('订阅请求格式不正确');
+    if(!isRecord(body))throw validationFailure('订阅请求格式不正确');
     const allowed=['requestId','name','siteIds','sourceIds','emailMode'];
     if(Object.keys(body).some(key=>!allowed.includes(key)))throw validationFailure('订阅请求格式不正确');
     const requestId=body.requestId;
@@ -124,7 +125,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
   }
 
   async function readUpdateCommand(body,kind='update'){
-    if(!body||typeof body!=='object'||Array.isArray(body))throw validationFailure('订阅请求格式不正确');
+    if(!isRecord(body))throw validationFailure('订阅请求格式不正确');
     const allowed=['requestId','expectedVersion','name','sourceIds','emailMode','requestedEnabled','priority'];
     if(Object.keys(body).some(key=>!allowed.includes(key)))throw validationFailure('订阅请求格式不正确');
     const requestId=body.requestId;
@@ -143,7 +144,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
   }
 
   async function readVersionCommand(body,kind){
-    if(!body||typeof body!=='object'||Array.isArray(body))throw validationFailure('订阅请求格式不正确');
+    if(!isRecord(body))throw validationFailure('订阅请求格式不正确');
     const allowed=['requestId','expectedVersion'];
     if(Object.keys(body).some(key=>!allowed.includes(key)))throw validationFailure('订阅请求格式不正确');
     const requestId=body.requestId;

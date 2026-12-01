@@ -4,6 +4,7 @@ import {backfillTaskSql,backfillFailureStatement,retainDiscoveryAdmissions} from
 import {createMail,handleMailMessage} from './notification-mail.mjs';
 import {clampedInteger,cleanError,sha} from './utils.mjs';
 import {createSources} from './sources.mjs';
+import {isRecord} from '../shared/json-record.mjs';
 import {reconcileRevision} from './archive-reconcile.mjs';
 import {ValidationError,launchDedupeKey,launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
 import {createNotifications} from './notifications.mjs';
@@ -457,7 +458,7 @@ async function handleFeedEvent(env,message,dependencies={}){
 }
 
 function parseFeedEventMessage(payload){
-  if(!payload||typeof payload!=='object'||Array.isArray(payload)||payload.v!==1)throw new SchemaError('Invalid feed event payload');
+  if(!isRecord(payload)||payload.v!==1)throw new SchemaError('Invalid feed event payload');
   if(!idPattern.test(payload.outboxId??''))throw new SchemaError('Invalid feed event outbox id');
   if(payload.type==='check-ready'){
     if(!idPattern.test(payload.revisionId??''))throw new SchemaError('Invalid ready revision id');
@@ -611,7 +612,7 @@ async function ensureWorkflow(workflow,id,params){
   }
 }
 function parseStartMessage(payload){
-  if(!payload||typeof payload!=='object'||Array.isArray(payload)||Object.keys(payload).length!==5)throw new SchemaError('Invalid start-job payload');
+  if(!isRecord(payload)||Object.keys(payload).length!==5)throw new SchemaError('Invalid start-job payload');
   const {v,type,outboxId,taskId,attempt}=payload;
   if(v!==1||type!=='start-job'||!idPattern.test(outboxId??'')||!idPattern.test(taskId??'')
     ||!Number.isSafeInteger(attempt)||attempt<1||attempt>1000)throw new SchemaError('Invalid start-job identity');
