@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { analyze, toDot } from '../scripts/check-architecture.mjs';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('every application table in the migrated database has a documented writing boundary', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const migrations = join(projectRoot, 'migrations');
+    for (const name of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
+      db.exec(readFileSync(join(migrations, name), 'utf8'));
+    }
+    const tables = db.prepare("SELECT name FROM pragma_table_list WHERE type IN ('table','virtual') AND name NOT GLOB 'sqlite_*' ORDER BY name").all();
+    const map = readFileSync(join(projectRoot, 'docs/architecture/current.md'), 'utf8');
+    const rows = map.split('\n').filter(line => line.startsWith('| `'));
+    const documented = rows.flatMap(line => [...line.split('|')[1].matchAll(/`([a-z_0-9]+)`/g)].map(match => match[1]));
+    assert.deepEqual(documented.sort(), tables.map(table => table.name));
+  } finally {
+    db.close();
+  }
+});
+
+const temporaryRoots = [];
+test.after(() => { for (const root of temporaryRoots) rmSync(root, { recursive: true, force: true }); });
+
+// Creates a project tree from { path: source } and analyzes it in-process.
+function analyzeFixture(files) {
+  const root = mkdtempSync(join(tmpdir(), 'feed-architecture-'));
+  temporaryRoots.push(root);
+  for (const [path, source] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), source);
+  }
+  return analyze(root);
+}
+
+const edge = (graph, from, to) => graph.edges.find(candidate => candidate.from === from && candidate.to === to);
+const violationFor = (graph, to) => graph.layerViolations.find(violation => violation.to === to);
+const cleanCrawler = {
+  'crawler/worker.mjs': 'export class FeedBrowser {}\n',
+  'crawler/article-content.mjs': 'export const articleContent = () => 1;\n',
+  'crawler/list-state.mjs': 'export const isEmpty = () => true;\n',
+  'crawler/server.mjs': "import { scrape } from './scrape.mjs';\nconsole.log(scrape);\n",
+  'crawler/scrape.mjs': "import { openBrowser } from './browser.mjs';\nimport { articleContent } from './article-content.mjs';\nconsole.log(openBrowser, articleContent);\n",
+  'crawler/browser.mjs': 'export const openBrowser = () => 1;\n',
+};
+
+test('clean layered graph resolves every import form to the expected file', () => {
+  const graph = analyzeFixture({
+    'worker/index.mjs': "export { FeedBrowser } from '../crawler/worker.mjs';\nimport { articleContent } from '../crawler/article-content.mjs';\nimport { isEmpty } from '../crawler/list-state.mjs';\nimport { run } from './runner.mjs';\nimport { noise } from '../shared/reading-noise.mjs';\nconsole.log(articleContent, isEmpty, run, noise);\n",
+    'worker/runner.mjs': "export const run = () => import('./lazy.mjs');\n",
+    'worker/lazy.mjs': 'export const lazy = 1;\n',
+    'worker/legacy.mjs': "import { helper } from './helper.js';\nconsole.log(helper);\n",
+    'worker/helper.d.ts': 'export declare function helper(): void;\n',
+    'worker/helper.js': 'export const helper = () => {};\n',
+    'worker/data.mjs': "import options from './data.json';\nconsole.log(options);\n",
+    'worker/data.json': '{"ok":true}\n',
+    'worker/isolated.mjs': 'export const isolated = 1;\n',
+    ...cleanCrawler,
+    'src/main.tsx': "import { removeReadingNoise } from '../shared/reading-noise.mjs';\nimport './main.css';\nimport type { Shape } from './shape';\nconsole.log(removeReadingNoise, null);\n",
+    'src/main.css': 'body { margin: 0; }\n',
+    'src/shape.ts': 'export type Shape = { id: string };\n',
+    'src/api.ts': "export type Client = typeof import('./client');\n",
+    'src/client.ts': 'export const client = 1;\n',
+    'shared/reading-noise.d.mts': 'export function removeReadingNoise(text: string): string;\n',
+    'shared/reading-noise.mjs': 'export const removeReadingNoise = text => text;\n',
+    'shared/ignored.test.mjs': "import '../worker/index.mjs';\n",
+    'shared/__tests__/ignored.mjs': "import '../src/main';\n",
+  });
+  assert.equal(graph.ok, true, JSON.stringify(graph, null, 2));
+  assert.equal(graph.problems.length, 0);
+  // worker -> crawler: exactly the three real entries.
+  assert.deepEqual(edge(graph, 'worker/index.mjs', 'crawler/worker.mjs').kinds, ['export']);
+  assert.equal(edge(graph, 'worker/index.mjs', 'crawler/article-content.mjs').kinds.join(), 'import');
+  assert.equal(edge(graph, 'worker/index.mjs', 'crawler/list-state.mjs').kinds.join(), 'import');
+  // Declarations map to the runtime implementation; assets stay assets.
+  assert.equal(edge(graph, 'worker/index.mjs', 'shared/reading-noise.mjs').kinds.join(), 'import');
+  assert.equal(edge(graph, 'worker/legacy.mjs', 'worker/helper.js').kinds.join(), 'import');
+  assert.equal(edge(graph, 'worker/data.mjs', 'worker/data.json').kinds.join(), 'import');
+  assert.equal(edge(graph, 'src/main.tsx', 'src/main.css').kinds.join(), 'import');
+  // Type, dynamic and typeof-import edges are kept.
+  assert.equal(edge(graph, 'worker/runner.mjs', 'worker/lazy.mjs').kinds.join(), 'dynamic');
+  assert.equal(edge(graph, 'src/main.tsx', 'src/shape.ts').kinds.join(), 'type');
+  assert.equal(edge(graph, 'src/api.ts', 'src/client.ts').kinds.join(), 'type');
+  // Container runtime may depend on the pure helpers, never the other way round.
+  assert.equal(edge(graph, 'crawler/scrape.mjs', 'crawler/article-content.mjs').kinds.join(), 'import');
+  // Isolated files are nodes; declarations never are; no asset became a module.
+  assert.ok(graph.files.includes('worker/isolated.mjs'));
+  assert.ok(!graph.files.includes('shared/ignored.test.mjs'));
+  assert.ok(!graph.files.includes('shared/__tests__/ignored.mjs'));
+  assert.ok(!graph.edges.some(candidate => /\.d\.[cm]?ts$/.test(candidate.to)));
+  assert.ok(!graph.edges.some(candidate => candidate.from === candidate.to));
+});
+
+test('worker loading the Container runtime is rejected directly, for a non-entry helper, and indirectly', () => {
+  for (const target of ['crawler/server.mjs', 'crawler/scrape.mjs', 'crawler/browser.mjs', 'crawler/direct-pdf.mjs']) {
+    const graph = analyzeFixture({
+      'worker/index.mjs': `export const load = () => import('${target.replace('crawler/', '../crawler/')}');\n`,
+      ...cleanCrawler,
+      'crawler/direct-pdf.mjs': 'export const directPdfReport = () => 1;\n',
+    });
+    assert.equal(graph.layerViolations.length, 1, target);
+    assert.equal(violationFor(graph, target).kind, 'dynamic');
+    assert.match(violationFor(graph, target).reason, /worker may only load crawler\/worker\.mjs, crawler\/article-content\.mjs, crawler\/list-state\.mjs from crawler/);
+  }
+  // An allowed entry that itself reaches the Container runtime is rejected.
+  const indirect = analyzeFixture({
+    ...cleanCrawler,
+    'worker/index.mjs': "import { isEmpty } from '../crawler/list-state.mjs';\nconsole.log(isEmpty);\n",
+    'crawler/list-state.mjs': "import { scrape } from './scrape.mjs';\nexport const isEmpty = () => scrape;\n",
+  });
+  assert.equal(indirect.layerViolations.length, 1, JSON.stringify(indirect.layerViolations));
+  assert.equal(indirect.layerViolations[0].reason, 'worker-loadable crawler/list-state.mjs reaches the Container runtime: crawler/list-state.mjs -> crawler/scrape.mjs');
+  const pdf = analyzeFixture({
+    ...cleanCrawler,
+    'crawler/article-content.mjs': "export { capturePdfResponse } from './direct-pdf.mjs';\n",
+    'crawler/direct-pdf.mjs': 'export const capturePdfResponse = () => 1;\n',
+  });
+  assert.match(pdf.layerViolations[0].reason, /article-content\.mjs -> crawler\/direct-pdf\.mjs/);
+});
+
+test('crawler code may not import the Worker platform entry, and crawler may not import shared', () => {
+  const runtimeIntoEntry = analyzeFixture({
+    ...cleanCrawler,
+    'crawler/scrape.mjs': "import { FeedBrowser } from './worker.mjs';\nimport { openBrowser } from './browser.mjs';\nconsole.log(FeedBrowser, openBrowser);\n",
+  });
+  assert.equal(runtimeIntoEntry.layerViolations.length, 1);
+  assert.match(violationFor(runtimeIntoEntry, 'crawler/worker.mjs').reason, /only worker may import the Worker platform entry crawler\/worker\.mjs/);
+
+  const crawlerIntoShared = analyzeFixture({
+    'crawler/server.mjs': "import { noise } from '../shared/reading-noise.mjs';\nconsole.log(noise);\n",
+    'shared/reading-noise.mjs': 'export const noise = text => text;\n',
+  });
+  assert.match(violationFor(crawlerIntoShared, 'shared/reading-noise.mjs').reason, /crawler may only depend on crawler/);
+});
+
+test('reverse and sibling root dependencies are violations for every import form', () => {
+  const forms = [
+    ["import { run } from '../worker/index.mjs';\nconsole.log(run);\n", 'import'],
+    ["import type { Run } from '../worker/index.mjs';\nexport type { Run };\n", 'type'],
+    ["export type Run = typeof import('../worker/index.mjs');\n", 'type'],
+    ["export { FeedBrowser } from '../worker/index.mjs';\n", 'export'],
+    ["export * from '../worker/index.mjs';\n", 'export'],
+    ["import '../worker/index.mjs';\n", 'import'],
+    ["export const load = () => import('../worker/index.mjs');\n", 'dynamic'],
+  ];
+  for (const [source, kind] of forms) {
+    const graph = analyzeFixture({ 'src/main.tsx': source, 'worker/index.mjs': 'export class FeedBrowser {}\n' });
+    assert.equal(graph.layerViolations.length, 1, kind);
+    assert.equal(violationFor(graph, 'worker/index.mjs').kind, kind);
+    assert.match(violationFor(graph, 'worker/index.mjs').reason, /src may only depend on src, shared/);
+    assert.equal(graph.problems.length, 0, kind);
+  }
+  const sharedIntoWorker = analyzeFixture({
+    'shared/noise.mjs': "import { helper } from '../worker/helper.mjs';\nexport const noise = text => helper(text);\n",
+    'worker/helper.mjs': 'export const helper = text => text;\n',
+  });
+  assert.match(violationFor(sharedIntoWorker, 'worker/helper.mjs').reason, /shared may only depend on shared/);
+  const workerIntoSrc = analyzeFixture({
+    'worker/index.mjs': "import { api } from '../src/api';\nconsole.log(api);\n",
+    'src/api.ts': 'export const api = 1;\n',
+  });
+  assert.match(violationFor(workerIntoSrc, 'src/api.ts').reason, /worker may only depend on worker, shared, crawler/);
+});
+
+test('two-node, three-node, self and cross-root cycles list their members and the edges to break', () => {
+  const graph = analyzeFixture({
+    'worker/a.mjs': "import { b } from './b.mjs';\nexport const a = () => b;\n",
+    'worker/b.mjs': "export const b = () => import('./c.mjs');\n",
+    'worker/c.mjs': "import { a } from './a.mjs';\nexport const c = () => a;\n",
+    'worker/self.mjs': "import { self } from './self.mjs';\nexport const self = () => self;\n",
+    'src/page.tsx': "import { noise } from '../shared/noise.mjs';\nexport const page = () => noise;\n",
+    'shared/noise.mjs': "import { page } from '../src/page';\nexport const noise = () => page;\n",
+  });
+  assert.equal(graph.ok, false);
+  assert.deepEqual(graph.cycles.map(cycle => cycle.members), [
+    ['shared/noise.mjs', 'src/page.tsx'],
+    ['worker/a.mjs', 'worker/b.mjs', 'worker/c.mjs'],
+    ['worker/self.mjs'],
+  ]);
+  assert.deepEqual(graph.cycles[1].edges, [
+    { from: 'worker/a.mjs', to: 'worker/b.mjs', kinds: ['import'] },
+    { from: 'worker/b.mjs', to: 'worker/c.mjs', kinds: ['dynamic'] },
+    { from: 'worker/c.mjs', to: 'worker/a.mjs', kinds: ['import'] },
+  ]);
+  assert.equal(violationFor(graph, 'src/page.tsx').reason, 'shared may only depend on shared');
+});
+
+test('missing local files, escapes, test/fixture imports and non-literal dynamic imports are problems; externals are ignored', () => {
+  const graph = analyzeFixture({
+    'src/main.tsx': "import './missing.css';\nimport { gone } from './missing';\nimport { helper } from '../scripts/helper.mjs';\nimport { sample } from '../worker/sample.test.mjs';\nimport { fixture } from '../worker/__tests__/helper.mjs';\nimport { Buffer } from 'node:buffer';\nimport { DurableObject } from 'cloudflare:workers';\nimport 'react-pdf/dist/Page/TextLayer.css';\nimport { tiny } from 'tiny-pkg';\nexport const load = name => import(name);\nconsole.log(gone, helper, sample, fixture, Buffer, DurableObject, tiny);\n",
+    'scripts/helper.mjs': 'export const helper = () => {};\n',
+    'worker/sample.test.mjs': 'export const sample = 1;\n',
+    'worker/__tests__/helper.mjs': 'export const fixture = () => 1;\n',
+    'node_modules/tiny-pkg/package.json': '{"name":"tiny-pkg","main":"index.js"}',
+    'node_modules/tiny-pkg/index.js': 'export const tiny = 1;\n',
+  });
+  assert.equal(graph.ok, false);
+  assert.deepEqual(graph.problems, [
+    { file: 'src/main.tsx', line: 1, message: "cannot resolve './missing.css'" },
+    { file: 'src/main.tsx', line: 2, message: "cannot resolve './missing'" },
+    { file: 'src/main.tsx', line: 3, message: "'../scripts/helper.mjs' resolves outside worker/src/shared/crawler: scripts/helper.mjs" },
+    { file: 'src/main.tsx', line: 4, message: "'../worker/sample.test.mjs' imports a test file" },
+    { file: 'src/main.tsx', line: 5, message: "'../worker/__tests__/helper.mjs' imports a file inside a non-production directory" },
+    { file: 'src/main.tsx', line: 10, message: 'dynamic import() must use a string literal' },
+  ]);
+  // node:, cloudflare:, package CSS and node_modules packages are external: no edges, no errors.
+  assert.equal(graph.edges.length, 0);
+  assert.equal(graph.layerViolations.length, 0);
+});
+
+test('DOT export keeps isolated nodes and lists edges', () => {
+  const graph = analyzeFixture({
+    'worker/index.mjs': "export { FeedBrowser } from '../crawler/worker.mjs';\n",
+    'worker/isolated.mjs': 'export const isolated = 1;\n',
+    'crawler/worker.mjs': 'export class FeedBrowser {}\n',
+  });
+  assert.equal(toDot(graph), [
+    'digraph production {',
+    '  rankdir=LR;',
+    '  "crawler/worker.mjs";',
+    '  "worker/index.mjs";',
+    '  "worker/isolated.mjs";',
+    '  "worker/index.mjs" -> "crawler/worker.mjs" [label="export"];',
+    '}',
+  ].join('\n'));
+});
+
+test('reading and search modules may not flow back into the routing layer, directly or indirectly', () => {
+  // Legitimate shape: routes import the reading/search modules, which only go
+  // further down. api -> archive-api is a routing-to-routing edge and is fine.
+  const clean = analyzeFixture({
+    'worker/index.mjs': "import './api.mjs';\n",
+    'worker/api.mjs': "import './archive-api.mjs';\nimport { search } from './bailian-search.mjs';\nimport { readArticle } from './article-read-queries.mjs';\nconsole.log(search, readArticle);\n",
+    'worker/archive-api.mjs': "import { read } from './storage.mjs';\nconsole.log(read);\n",
+    'worker/bailian-search.mjs': "import { filters } from './bailian-filters.mjs';\nexport const search = () => filters;\n",
+    'worker/bailian-filters.mjs': 'export const filters = () => 1;\n',
+    'worker/article-read-queries.mjs': "import { tables } from './reading-tables.mjs';\nexport const readArticle = () => tables;\n",
+    'worker/reading-tables.mjs': 'export const tables = () => 1;\n',
+    'worker/storage.mjs': 'export const read = () => 1;\n',
+  });
+  assert.equal(clean.ok, true, JSON.stringify(clean.layerViolations, null, 2));
+
+  // Direct backflow into api.mjs.
+  const directToApi = analyzeFixture({
+    'worker/api.mjs': "import { search } from './bailian-search.mjs';\nconsole.log(search);\n",
+    'worker/bailian-search.mjs': "import { handle } from './api.mjs';\nexport const search = () => handle;\n",
+  });
+  assert.equal(directToApi.layerViolations.length, 1, JSON.stringify(directToApi.layerViolations));
+  assert.equal(directToApi.layerViolations[0].reason, 'worker/api.mjs imports worker/bailian-search.mjs, which flows back into the routing layer: worker/bailian-search.mjs -> worker/api.mjs');
+
+  // Indirect backflow: article-read-queries -> reading-tables -> archive-api.
+  const indirectToArchiveApi = analyzeFixture({
+    'worker/api.mjs': "import { readArticle } from './article-read-queries.mjs';\nconsole.log(readArticle);\n",
+    'worker/archive-api.mjs': "import { read } from './storage.mjs';\nconsole.log(read);\n",
+    'worker/article-read-queries.mjs': "import { tables } from './reading-tables.mjs';\nexport const readArticle = () => tables;\n",
+    'worker/reading-tables.mjs': "import { archive } from './archive-api.mjs';\nexport const tables = () => archive;\n",
+    'worker/storage.mjs': 'export const read = () => 1;\n',
+  });
+  assert.equal(indirectToArchiveApi.layerViolations.length, 1, JSON.stringify(indirectToArchiveApi.layerViolations));
+  assert.equal(indirectToArchiveApi.layerViolations[0].reason, 'worker/api.mjs imports worker/article-read-queries.mjs, which flows back into the routing layer: worker/article-read-queries.mjs -> worker/reading-tables.mjs -> worker/archive-api.mjs');
+
+  // The same rule applies when archive-api.mjs is the route that imported the module.
+  const fromArchiveApi = analyzeFixture({
+    'worker/api.mjs': "import './archive-api.mjs';\n",
+    'worker/archive-api.mjs': "import { versions } from './archive-versions.mjs';\nconsole.log(versions);\n",
+    'worker/archive-versions.mjs': "import { handle } from './api.mjs';\nexport const versions = () => handle;\n",
+  });
+  assert.equal(fromArchiveApi.layerViolations.length, 1, JSON.stringify(fromArchiveApi.layerViolations));
+  assert.match(fromArchiveApi.layerViolations[0].reason, /^worker\/archive-api\.mjs imports worker\/archive-versions\.mjs, which flows back into the routing layer: worker\/archive-versions\.mjs -> worker\/api\.mjs$/);
+});
+
+test('real production graph has no cycles or layer violations', () => {
+  const graph = analyze(projectRoot);
+  assert.equal(graph.problems.length, 0, JSON.stringify(graph.problems, null, 2));
+  assert.equal(graph.layerViolations.length, 0, JSON.stringify(graph.layerViolations, null, 2));
+  assert.equal(graph.cycles.length, 0, JSON.stringify(graph.cycles, null, 2));
+  assert.equal(graph.ok, true);
+  // Reading and Bailian search must stay below the routing layer: no path from
+  // api.mjs or archive-api.mjs may come back to either of them.
+  const routing = new Set(['worker/api.mjs', 'worker/archive-api.mjs']);
+  const outgoing = new Map();
+  for (const edge of graph.edges) outgoing.set(edge.from, [...outgoing.get(edge.from) ?? [], edge.to]);
+  for (const route of routing) {
+    // Start below the route; routing-to-routing edges are legitimate.
+    const seen = new Set(routing);
+    const queue = [...outgoing.get(route) ?? []].filter(target => !routing.has(target));
+    for (let index = 0; index < queue.length; index++) {
+      for (const next of outgoing.get(queue[index]) ?? []) {
+        if (!seen.has(next)) {
+          assert.ok(!routing.has(next), `${route} reaches ${next} through production imports`);
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+  }
+});
