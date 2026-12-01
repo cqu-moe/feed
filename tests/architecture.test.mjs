@@ -224,6 +224,53 @@ test('Vite dependencies use the shared boundary and report an unresolvable glob 
   assert.match(graph.problems[0].message, /Vite could not resolve glob/);
 });
 
+test('the production HTML entry and configured Vite aliases obey browser ownership', async () => {
+  for (const directory of ['shared', 'worker']) {
+    const root = createFixture({
+      'index.html': '<script type="module" src="/src/main.ts"></script>\n' +
+        `<script type="module" src="/${directory}/entry.mjs"></script>`,
+      'vite.config.mjs': `import { fileURLToPath } from 'node:url';
+        export default { resolve: { alias: { '@format': fileURLToPath(new URL('./${directory}/format.mjs', import.meta.url)) } } };`,
+      'src/main.ts': "import '@format';",
+      [`${directory}/entry.mjs`]: "console.log('html-entry-marker');",
+      [`${directory}/format.mjs`]: "console.log('vite-alias-marker');",
+    });
+    const { output } = await build({ root, logLevel: 'silent', build: { write: false } });
+    const code = output.filter(item => item.type === 'chunk').map(item => item.code).join('\n');
+    assert.match(code, /html-entry-marker/);
+    assert.match(code, /vite-alias-marker/);
+
+    const graph = await analyze(root);
+    assert.deepEqual(graph.problems, []);
+    assert.ok(edge(graph, 'index.html', 'src/main.ts'));
+    assert.ok(edge(graph, 'index.html', `${directory}/entry.mjs`));
+    assert.ok(edge(graph, 'src/main.ts', `${directory}/format.mjs`));
+    assert.equal(graph.ok, directory === 'shared');
+    assert.deepEqual(graph.layerViolations.map(({ from, to }) => [from, to]).sort(),
+      directory === 'shared' ? [] : [['index.html', 'worker/entry.mjs'], ['src/main.ts', 'worker/format.mjs']]);
+  }
+});
+
+test('a production-only plugin dependency is attributed to the browser module that loads it', async () => {
+  const graph = await analyzeFixture({
+    'index.html': '<script type="module" src="/src/main.ts"></script>',
+    'src/main.ts': "import 'virtual:format';",
+    'worker/format.mjs': "console.log('production formatter');",
+    'shared/format.mjs': "console.log('development formatter');",
+    'vite.config.mjs': `export default { plugins: [{
+      name: 'format',
+      resolveId(id) { if (id === 'virtual:format') return '\\0format'; },
+      load(id) {
+        if (id === '\\0format') return process.env.NODE_ENV === 'production'
+          ? "import '/worker/format.mjs'" : "import '/shared/format.mjs'";
+      },
+    }] };`,
+  });
+  assert.deepEqual(graph.problems, []);
+  assert.deepEqual(graph.layerViolations.map(({ from, to }) => [from, to]), [['src/main.ts', 'worker/format.mjs']]);
+  assert.equal(edge(graph, 'src/main.ts', 'shared/format.mjs'), undefined);
+});
+
 test('CSS imports follow the real stylesheet location and preserve each importing root', async () => {
   const files = {
     'src/main.ts': "import './site.css?inline';",

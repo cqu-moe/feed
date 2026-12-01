@@ -27,9 +27,11 @@
 //   node scripts/check-architecture.mjs          gate; exit 1 on violation
 //   node scripts/check-architecture.mjs --dot    Graphviz DOT on stdout
 
+import { once } from 'node:events';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { buildSync } from 'esbuild';
 import ts from 'typescript';
 
@@ -287,6 +289,27 @@ export async function analyze(projectRoot) {
     }
   }
 
+  const htmlEntry = join(projectRoot, 'index.html');
+  if (existsSync(htmlEntry)) {
+    nodes.add(htmlEntry);
+    try {
+      // Vite's dev server sets NODE_ENV in its host. A private environment lets
+      // the production plugins and conditional aliases see the actual build mode.
+      const worker = new Worker(new URL('./browser-build-graph.mjs', import.meta.url), {
+        workerData: projectRoot, execArgv: [], env: { ...process.env, NODE_ENV: 'production' },
+      });
+      const [buildEdges] = await once(worker, 'message');
+      for (const { from, file, bundlesStyle } of buildEdges) {
+        const root = from === htmlEntry ? 'src' : rootOf(from);
+        if (!root || edges.get(from)?.has(file)) continue;
+        const target = assetTarget(file, true, bundlesStyle);
+        addImports(from, root, [{ kind: 'build', line: 0, specifier: relativeToRoot(file), target }]);
+      }
+    } catch (error) {
+      problems.push({ file: htmlEntry, line: 0, message: `Vite browser build failed: ${error.message}` });
+    }
+  }
+
   const layerViolations = [];
   // Breadth-first search from start; returns the first path to a file that
   // satisfies isTarget (including start itself), so violations can name the
@@ -427,8 +450,9 @@ export function toDot(graph) {
 }
 
 export function report(graph) {
+  const location = (file, line) => line ? `${file}:${line}` : file;
   const describe = ({ from, line, to, specifier, kind, reason }) => (
-    kind === 'transitive' ? `  ${reason}` : `  ${from}:${line} -> ${to} ('${specifier}', ${kind}); ${reason}`
+    kind === 'transitive' ? `  ${reason}` : `  ${location(from, line)} -> ${to} ('${specifier}', ${kind}); ${reason}`
   );
   return [
     `architecture: ${graph.files.length} files, ${graph.edges.length} edges, ${graph.cycles.length} cycle(s)`,
@@ -439,7 +463,7 @@ export function report(graph) {
     `layer violations: ${graph.layerViolations.length}`,
     ...graph.layerViolations.map(describe),
     `resolution problems: ${graph.problems.length}`,
-    ...graph.problems.map(problem => `  ${problem.file}:${problem.line}: ${problem.message}`),
+    ...graph.problems.map(problem => `  ${location(problem.file, problem.line)}: ${problem.message}`),
     graph.ok ? 'PASS' : 'FAIL',
   ].join('\n');
 }
