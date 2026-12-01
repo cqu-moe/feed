@@ -18,7 +18,7 @@ export async function sealRssToken(env,row,token){
 }
 
 export async function rssUrlForOwner(env,row){
-  if(row.rssRevoked===1)return null;
+  if(row.rssRevokedAt!=null)return null;
   const parts=String(row.rssTokenCiphertext??'').split('.');
   if(parts.length!==3||parts[0]!=='v1'||!parts[1]||!parts[2])throw new Error('RSS credential is unavailable');
   const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(parts[1]),additionalData:context(row)},await key(env),decode(parts[2]));

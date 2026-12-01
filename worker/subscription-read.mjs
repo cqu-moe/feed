@@ -5,7 +5,7 @@
 // The runtime ranks configurations and checks whether outputs are enabled.
 const runtimeProjection=`id,owner_sub AS ownerSub,requested_enabled AS requestedEnabled,priority,
   email_mode AS emailMode,created_at AS createdAt,deleted_at AS deletedAt,
-  rss_revoked_at IS NOT NULL AS rssRevoked,deleted_at IS NOT NULL AS deleted`;
+  rss_revoked_at AS rssRevokedAt`;
 
 // The owner-facing view also needs the name, version and sealed RSS credential.
 const presentedProjection=`${runtimeProjection},name,activated_at AS activatedAt,
@@ -49,7 +49,7 @@ export async function readSubscriptionTargetsView(db,row){
     FROM subscription_sources t JOIN sources s ON s.id=t.source_id
     WHERE t.subscription_id=? AND t.removed_at IS NULL ORDER BY t.source_id`).bind(row.id).all()).results;
   const activeIds=targets.map(target=>target.sourceId);
-  if(row.deletedAt===null||row.deletedAt===undefined)return {targets,savedSourceIds:activeIds};
+  if(row.deletedAt==null)return {targets,savedSourceIds:activeIds};
   const deletedSnapshot=await db.prepare('SELECT deleted_source_ids_json FROM subscriptions WHERE id=?').bind(row.id).first();
   // The row can disappear between the two reads; fall back to active ids like
   // the original inline code did instead of dereferencing a null snapshot.

@@ -93,7 +93,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
       id:row.id,name:row.name,requestedEnabled:row.requestedEnabled===1,priority:row.priority,version:row.configVersion,
       emailMode:row.emailMode,activatedAt:new Date(row.activatedAt).toISOString(),
       createdAt:new Date(row.createdAt).toISOString(),
-      deletedAt:row.deletedAt===null||row.deletedAt===undefined?null:new Date(row.deletedAt).toISOString(),
+      deletedAt:row.deletedAt==null?null:new Date(row.deletedAt).toISOString(),
       targetSourceIds:targets.map(target=>target.sourceId),
       savedSourceIds,
       targets:targets.map(target=>({sourceId:target.sourceId,sourceName:target.sourceName,effectiveFrom:new Date(target.effectiveFrom).toISOString()})),
@@ -177,7 +177,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
       const existing=await readSubscriptionRequest(env.DB,owner,input.requestId);
       if(existing){
         if(existing.commandHash!==input.hash)throw validationFailure('本次保存请求对应其他内容，请刷新后重新提交',409);
-        if(existing.deleted===1||existing.deletedAt!==null&&existing.deletedAt!==undefined){
+        if(existing.deletedAt!=null){
           throw validationFailure('本次保存请求对应已删除的订阅',409);
         }
         return replay(owner,existing,false);
@@ -247,7 +247,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined){
+      if(row.deletedAt!=null){
         throw validationFailure('订阅已删除，请先恢复后再编辑',409);
       }
 
@@ -331,7 +331,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined){
+      if(row.deletedAt!=null){
         throw validationFailure('订阅已删除，不能重复删除',409);
       }
 
@@ -394,7 +394,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(!(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined)){
+      if(row.deletedAt==null){
         throw validationFailure('订阅未删除，不能恢复',409);
       }
 
@@ -475,7 +475,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         const raced=await commandFor(owner,input.requestId);
         if(row&&raced&&raced.subscriptionId===subscriptionId&&raced.commandKind==='restore'
           &&raced.commandHash===input.hash&&row.configVersion===raced.resultVersion
-          &&!(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined)){
+          &&row.deletedAt==null){
           return replayUpdate(owner,row,false);
         }
         if(row?.configVersion!==input.expectedVersion)throw validationFailure('订阅已被其他操作修改，请刷新后重试',409);
@@ -499,7 +499,7 @@ export function createSubscriptions(env,{now=()=>Date.now()}={}){
         if(row.configVersion===existing.resultVersion)return replayUpdate(owner,row,false);
         throw validationFailure('订阅已被后续操作修改，请刷新后重试',409);
       }
-      if(row.deleted===1||row.deletedAt!==null&&row.deletedAt!==undefined){
+      if(row.deletedAt!=null){
         throw validationFailure('订阅已删除，不能管理 RSS 链接',409);
       }
 

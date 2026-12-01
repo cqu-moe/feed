@@ -521,14 +521,12 @@ test('shared subscription reads return rows directly and keep credentials out of
   assert.deepEqual(ownersRuntime.args,['owner-a'],'duplicate owners collapse to one binding');
 });
 
-test('rssUrlForOwner short-circuits on rssRevoked alone and never decrypts a revoked credential',async()=>{
-  const env={FEED_SESSION_ENCRYPTION_KEY:'test-session-encryption-key'};
-  const row={id:'aaaaaaaaaaaaaaaaaaaaaaaa',ownerSub:'owner-a',rssTokenGeneration:1,rssRevoked:1,rssTokenCiphertext:'broken'};
-  assert.equal(await rssUrlForOwner(env,row),null);
-  await assert.rejects(rssUrlForOwner(env,{...row,rssRevokedAt:123,rssRevoked:0}),/RSS credential is unavailable/,
-    'rssRevokedAt alone no longer short-circuits; rssRevoked is the only signal');
-  await assert.rejects(rssUrlForOwner(env,{...row,rssRevoked:0}),/RSS credential is unavailable/,
-    'a live row reaches decryption and surfaces a malformed credential');
+test('a stored revocation timestamp prevents decrypting even a damaged RSS credential',async()=>{
+  const row={id:'aaaaaaaaaaaaaaaaaaaaaaaa',ownerSub:'owner-a',rssTokenGeneration:1,rssTokenCiphertext:'broken'};
+  for(const rssRevokedAt of [0,123]){
+    assert.equal(await rssUrlForOwner({},{...row,rssRevokedAt}),null);
+  }
+  await assert.rejects(rssUrlForOwner({},{...row,rssRevokedAt:null}),/RSS credential is unavailable/);
 });
 
 test('runtimeContextFor maps one recipient envelope to the shared runtime inputs',()=>{
