@@ -169,6 +169,30 @@ test('reverse and sibling root dependencies are violations for every import form
   assert.match(violationFor(workerIntoSrc, 'src/api.ts').reason, /worker may only depend on worker, shared, crawler/);
 });
 
+test('Vite root imports resolve from the project root and respect browser and shared boundaries', () => {
+  const files = {
+    'src/main.ts': "import '/shared/format';\nimport '/src/site.css?inline';\nimport '/brand/logo.svg';",
+    'src/site.css': '',
+    'shared/format.ts': 'export const format = String;',
+    'public/brand/logo.svg': '<svg/>',
+    'worker/sample.mjs': 'export const sample = 1;',
+  };
+  const clean = analyzeFixture(files);
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.edges.map(({ to }) => to), ['shared/format.ts', 'src/site.css']);
+
+  const invalid = analyzeFixture({
+    ...files,
+    'src/main.ts': "import '/worker/sample.mjs';\nimport '/shared/missing';",
+    'shared/format.ts': "export { sample } from '/worker/sample.mjs';",
+  });
+  assert.deepEqual(invalid.layerViolations.map(({ from, to }) => [from, to]).sort(), [
+    ['shared/format.ts', 'worker/sample.mjs'],
+    ['src/main.ts', 'worker/sample.mjs'],
+  ]);
+  assert.match(invalid.problems[0].message, /cannot resolve '\/shared\/missing'/);
+});
+
 test('two-node, three-node, self and cross-root cycles list their members and the edges to break', () => {
   const graph = analyzeFixture({
     'worker/a.mjs': "import { b } from './b.mjs';\nexport const a = () => b;\n",

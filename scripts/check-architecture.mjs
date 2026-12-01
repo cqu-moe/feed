@@ -74,17 +74,23 @@ export function analyze(projectRoot) {
 
   // { kind: 'file' | 'external' | 'unresolved' | 'escape', file? }
   function resolveSpecifier(specifier, containingFile) {
-    const isRelative = specifier.startsWith('./') || specifier.startsWith('../');
-    if (ASSET_EXTENSIONS.has(extname(specifier).toLowerCase())) {
-      if (!isRelative) return { kind: 'external' };
-      const assetPath = resolve(dirname(containingFile), specifier);
+    const browserModule = ['src', 'shared'].includes(rootOf(containingFile));
+    const fromProjectRoot = browserModule && specifier.startsWith('/') && !specifier.startsWith('//');
+    const isLocal = fromProjectRoot || specifier.startsWith('./') || specifier.startsWith('../');
+    const request = browserModule && isLocal ? specifier.split(/[?#]/, 1)[0] : specifier;
+    const lookup = fromProjectRoot ? join(projectRoot, request) : request;
+    if (ASSET_EXTENSIONS.has(extname(request).toLowerCase())) {
+      if (!isLocal) return { kind: 'external' };
+      const assetPath = resolve(dirname(containingFile), lookup);
+      // Vite serves public/ assets at the root URL without bundling a source module.
+      if (fromProjectRoot && !existsSync(assetPath) && existsSync(join(projectRoot, 'public', request))) return { kind: 'external' };
       return rootOf(assetPath) && existsSync(assetPath) ? { kind: 'file', file: assetPath } : { kind: 'unresolved' };
     }
-    const resolved = ts.resolveModuleName(specifier, containingFile, options, ts.sys).resolvedModule;
-    if (!resolved) return isRelative ? { kind: 'unresolved' } : { kind: 'external' };
+    const resolved = ts.resolveModuleName(lookup, containingFile, options, ts.sys).resolvedModule;
+    if (!resolved) return isLocal ? { kind: 'unresolved' } : { kind: 'external' };
     const resolvedPath = resolved.resolvedFileName;
     if (!rootOf(resolvedPath)) {
-      if (isRelative) return { kind: 'escape', file: resolvedPath };
+      if (isLocal) return { kind: 'escape', file: resolvedPath };
       return resolved.isExternalLibraryImport || !resolvedPath.startsWith(projectRoot + '/') ? { kind: 'external' } : { kind: 'escape', file: resolvedPath };
     }
     if (DECLARATION_FILE.test(resolvedPath)) {
