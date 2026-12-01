@@ -8,7 +8,7 @@ import {isRecord} from '../shared/json-record.mjs';
 import {verifySiteExecution} from './site-scheduler.mjs';
 import {launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
 import {articleSourceAssociationStatements} from './notifications.mjs';
-import {articleId,clampedInteger,cleanError,cutoffDate,sha,validationError} from './utils.mjs';
+import {articleId,clampedInteger,cleanError,cutoffDate,sha,ValidationError} from './utils.mjs';
 
 const sourceSelect=`SELECT s.*,${scheduledDiscoveryAtSql()} AS scheduled_discovery_at,st.name AS site_name,st.origin AS site_origin,st.enabled AS site_enabled
   FROM sources s JOIN sites st ON st.id=s.site_id`;
@@ -49,7 +49,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
       }));
     },
     async createSite({name,origin,requestId}){
-      if(!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId??''))throw validationError('requestId must contain 8-100 URI-safe characters');
+      if(!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId??''))throw new ValidationError('requestId must contain 8-100 URI-safe characters');
       const parsed=parseHttpsUrl(origin,'origin'),title=requiredText(name,'name',80);
       const id=(await sha(`site-create:${requestId}`)).slice(0,24),at=timestamp();
       const commandHash=await sha(JSON.stringify({name:title,origin:parsed.origin}));
@@ -57,7 +57,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
         VALUES (?,?,?,?,1,?,?) ON CONFLICT(id) DO NOTHING`).bind(id,title,parsed.origin,commandHash,at,at).run();
       const row=await env.DB.prepare('SELECT create_command_hash FROM sites WHERE id=?').bind(id).first();
       if(row?.create_command_hash!==commandHash){
-        const error=validationError('This requestId was used for a different site creation command');error.status=409;throw error;
+        throw new ValidationError('This requestId was used for a different site creation command',409);
       }
       return {site:await this.site(id)};
     },
@@ -68,7 +68,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
     },
     async updateSite(id,{name,enabled}){
       const values=await parseUpdate({name,enabled});
-      if(!Object.keys(values).length)throw validationError('No site fields to update');
+      if(!Object.keys(values).length)throw new ValidationError('No site fields to update');
       const assignments=Object.entries(values).map(([key])=>`${key}=?`).join(',');
       const row=await env.DB.prepare(`UPDATE sites SET ${assignments},updated_at=? WHERE id=? RETURNING *`)
         .bind(...Object.values(values),timestamp(),id).first();
@@ -101,7 +101,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
       if(source.siteId!==input.siteId||source.name!==input.name||source.listUrl!==input.listUrl.href
         ||source.config.articlePattern!==input.articlePattern||source.config.sampleArticleUrl!==input.sampleArticleUrl.href
         ||source.refreshIntervalSec!==input.refreshIntervalSec||source.timezone!==input.timezone){
-        const error=validationError('This list URL already has a source; edit its existing configuration');error.status=409;throw error;
+        throw new ValidationError('This list URL already has a source; edit its existing configuration',409);
       }
       return {source};
     },
@@ -133,13 +133,13 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
         ||(input.sampleArticleUrl?.href??null)!==(current.config.sampleArticleUrl??null)
         ||input.baselineCutoffAt!==(current.baselineCutoffAt??null);
       const enabled=command.enabled===undefined?current.enabled:command.enabled;
-      if(typeof enabled!=='boolean')throw validationError('enabled must be boolean');
+      if(typeof enabled!=='boolean')throw new ValidationError('enabled must be boolean');
       if(enabled&&current.validationState!=='verified'){
-        const error=validationError('Source must pass sample verification before enablement');error.status=409;throw error;
+        throw new ValidationError('Source must pass sample verification before enablement',409);
       }
-      if(semanticChanged&&enabled&&!['verified'].includes(current.validationState))throw validationError('Source must pass sample verification before enablement');
-      if(semanticChanged&&current.enabled)throw validationError('Disable the source before changing its adapter configuration');
-      if(semanticChanged&&enabled)throw validationError('Disable the source before changing its adapter configuration');
+      if(semanticChanged&&enabled&&!['verified'].includes(current.validationState))throw new ValidationError('Source must pass sample verification before enablement');
+      if(semanticChanged&&current.enabled)throw new ValidationError('Disable the source before changing its adapter configuration');
+      if(semanticChanged&&enabled)throw new ValidationError('Disable the source before changing its adapter configuration');
       const version=semanticChanged?current.configVersion+1:current.configVersion;
       const state=semanticChanged?'draft':current.validationState;
       const resetBackfill=semanticChanged?`,backfill_state='idle',backfill_cursor=NULL,backfill_run_id=NULL,
@@ -162,14 +162,14 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
           .bind(timestamp(),id,current.configVersion),
       );
       const committed=await env.DB.batch(statements);
-      if(!committed[0].results?.length){const error=validationError('Source changed; reload before saving');error.status=409;throw error;}
+      if(!committed[0].results?.length)throw new ValidationError('Source changed; reload before saving',409);
       return {source:await this.readSource(id)};
     },
     async submitValidation(id,{requestId}={}){
-      if(!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId??''))throw validationError('requestId must contain 8-100 URI-safe characters');
+      if(!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId??''))throw new ValidationError('requestId must contain 8-100 URI-safe characters');
       const source=await this.find(id);
-      if(!source)throw validationError('Source not found');
-      if(source.enabled)throw validationError('Disable the source before sample verification');
+      if(!source)throw new ValidationError('Source not found');
+      if(source.enabled)throw new ValidationError('Disable the source before sample verification');
       const key=`validate:${id}:${source.configVersion}:${requestId}`,taskId=(await sha(key)).slice(0,24),at=timestamp();
       await env.DB.batch([
         env.DB.prepare(`INSERT INTO tasks(id,kind,business_key,source_id,payload_json,state,due_at,created_at,updated_at)
@@ -182,18 +182,18 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
         launchOutboxStatement(env,{id:await launchOutboxId(taskId,1),taskId,attempt:1,timestamp:at}),
       ]);
       const task=await env.DB.prepare('SELECT id,state,source_id AS sourceId FROM tasks WHERE id=?').bind(taskId).first();
-      if(!task){const error=validationError('Source changed; reload before verification');error.status=409;throw error;}
+      if(!task)throw new ValidationError('Source changed; reload before verification',409);
       return {task,source:await this.readSource(id)};
     },
 
     async submitBackfill(id,command={}){
-      if(!/^[A-Za-z0-9._:-]{8,100}$/.test(command?.requestId??''))throw validationError('requestId must contain 8-100 URI-safe characters');
+      if(!/^[A-Za-z0-9._:-]{8,100}$/.test(command?.requestId??''))throw new ValidationError('requestId must contain 8-100 URI-safe characters');
       if(command?.windowDays!==undefined&&(!Number.isSafeInteger(command.windowDays)||command.windowDays<1||command.windowDays>3650))
-        throw validationError('windowDays must be an integer from 1 to 3650');
+        throw new ValidationError('windowDays must be an integer from 1 to 3650');
       const source=await this.find(id);
       if(!source)return null;
       if(!source.enabled||!source.siteEnabled||source.validationState!=='verified')
-        throw validationError('Backfill requires an enabled, verified source');
+        throw new ValidationError('Backfill requires an enabled, verified source');
       if(source.backfill.state!=='idle'){
         return {source:await this.readSource(id),task:source.backfill.state==='running'
           ?await env.DB.prepare(`SELECT id,state FROM tasks WHERE source_id=? AND kind='backfill'
@@ -221,7 +221,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
         ...built.statements,
       ]);
       if(!committed[0].meta?.changes||!committed[1].results?.length){
-        const error=validationError('Backfill changed; reload before starting');error.status=409;throw error;
+        throw new ValidationError('Backfill changed; reload before starting',409);
       }
       return {source:await this.readSource(id),task:await env.DB.prepare('SELECT id,state FROM tasks WHERE id=?').bind(built.taskId).first()};
     },
@@ -230,7 +230,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
       const source=await this.find(id);
       if(!source)return null;
       if(!['running','failed'].includes(source.backfill.state)){
-        const error=validationError(`Backfill cannot pause from ${source.backfill.state}`);error.status=409;throw error;
+        throw new ValidationError(`Backfill cannot pause from ${source.backfill.state}`,409);
       }
       await env.DB.prepare(`UPDATE sources SET backfill_state='paused',backfill_next_at=?,updated_at=?
         WHERE id=? AND config_version=? AND backfill_state IN ('running','failed')`)
@@ -243,15 +243,15 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
       if(!source)return null;
       if(source.backfill.state==='running')return {source:await this.readSource(id)};
       if(!['paused','failed'].includes(source.backfill.state)){
-        const error=validationError(`Backfill cannot resume from ${source.backfill.state}`);error.status=409;throw error;
+        throw new ValidationError(`Backfill cannot resume from ${source.backfill.state}`,409);
       }
-      if(!source.enabled||!source.siteEnabled||source.validationState!=='verified')throw validationError('Backfill requires an enabled, verified source');
+      if(!source.enabled||!source.siteEnabled||source.validationState!=='verified')throw new ValidationError('Backfill requires an enabled, verified source');
       const maxPages=command.maxPages??source.backfill.maxPages;
-      if(!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>1000)throw validationError('maxPages must be between 1 and 1000');
-      if(source.backfill.seenPages>=maxPages){const error=validationError('Backfill page limit reached; raise maxPages explicitly to continue');error.status=409;throw error;}
+      if(!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>1000)throw new ValidationError('maxPages must be between 1 and 1000');
+      if(source.backfill.seenPages>=maxPages)throw new ValidationError('Backfill page limit reached; raise maxPages explicitly to continue',409);
       const exhausted=await env.DB.prepare(`SELECT 1 FROM tasks WHERE source_id=? AND kind='backfill'
         AND json_extract(payload_json,'$.runId')=? AND state IN ('failed','blocked','deferred') AND attempt_no>=1000`).bind(id,source.backfill.runId).first();
-      if(exhausted){const error=validationError('Task attempt identity limit reached; manual source review required');error.status=409;throw error;}
+      if(exhausted)throw new ValidationError('Task attempt identity limit reached; manual source review required',409);
       const at=timestamp();
       const gate=`EXISTS(SELECT 1 FROM sources s WHERE s.id=? AND s.config_version=? AND s.backfill_run_id=?
         AND s.backfill_state IN ('paused','failed') AND s.enabled=1 AND s.validation_state='verified'
@@ -266,7 +266,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
           WHERE id=? AND ${gate}`)
           .bind(at,maxPages,at,id,...args),
       ]);
-      if(!committed[1].meta.changes){const error=validationError('Backfill changed; reload before resuming');error.status=409;throw error;}
+      if(!committed[1].meta.changes)throw new ValidationError('Backfill changed; reload before resuming',409);
       return {source:await this.readSource(id)};
     },
     async recordValidation(id,configVersion,evidence,{taskId,attemptNo}){
@@ -323,7 +323,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
     },
 
     async discover(taskId,attemptNo){
-      if(!/^[a-f0-9]{24}$/.test(taskId??''))throw validationError('Invalid discovery task id');
+      if(!/^[a-f0-9]{24}$/.test(taskId??''))throw new ValidationError('Invalid discovery task id');
       const task=await env.DB.prepare(`SELECT t.*,ta.result_json FROM tasks t
         JOIN task_attempts ta ON ta.task_id=t.id AND ta.attempt_no=t.attempt_no
       WHERE t.id=? AND t.kind IN ('discover','backfill') AND t.attempt_no=? AND t.state='running'`).bind(taskId,attemptNo).first();
@@ -334,7 +334,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
         const siteAdmission=await verifySiteExecution(env,taskId,attemptNo);
         return verifySource(env,this,source.id,{source,taskId,attemptNo,scrape,siteAdmission});
       }
-      if(source?.id!==task.source_id||source?.configVersion===undefined)throw validationError('Discovery source snapshot is invalid');
+      if(source?.id!==task.source_id||source?.configVersion===undefined)throw new ValidationError('Discovery source snapshot is invalid');
       const isBackfill=context.mode==='backfill';
       if(!isBackfill){
         const control=await liveSourceControl(env,source.id,source.configVersion);
@@ -351,10 +351,10 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
       const visited=new Set(Array.isArray(checkpoint.visited)?checkpoint.visited:[]);
       const processedArticleIds=new Set(Array.isArray(checkpoint.processedArticleIds)?checkpoint.processedArticleIds:[]);
       const page=context.page;
-      if(!Number.isSafeInteger(page)||page<1||page>1000)throw validationError('Discovery page limit exceeded');
+      if(!Number.isSafeInteger(page)||page<1||page>1000)throw new ValidationError('Discovery page limit exceeded');
       if(isBackfill&&page>backfillMaxPages)return {deferred:true,error:'Backfill page limit reached'};
       const currentUrl=urls.shift();
-      if(typeof currentUrl!=='string'||visited.has(currentUrl))throw validationError('Discovery cursor is invalid');
+      if(typeof currentUrl!=='string'||visited.has(currentUrl))throw new ValidationError('Discovery cursor is invalid');
       let result;
       try{
         const siteAdmission=await verifySiteExecution(env,taskId,attemptNo);
@@ -439,7 +439,7 @@ export function createSources(env,{now=()=>Date.now(),scrape}={}){
         nextUrls:continuation||hasBackfillContinuation?nextPageUrls:[],visited:[...visited],verifiedUpTo:currentUrl,page,
         ...(isBackfill?{}:{processedArticleIds:[...processedArticleIds]}),
       });
-      if(isBackfill&&new TextEncoder().encode(checkpointJson).byteLength>128*1024)throw validationError('Backfill cursor size limit reached; saved list retained for manual review');
+      if(isBackfill&&new TextEncoder().encode(checkpointJson).byteLength>128*1024)throw new ValidationError('Backfill cursor size limit reached; saved list retained for manual review');
       if(!isBackfill&&continuation){
         const continuationTask=await discoveryTaskStatements(env,source,{
           page:page+1,checkpoint:{nextUrls:nextPageUrls,visited:[...visited]},scheduledSlot:context.scheduledSlot,
@@ -606,22 +606,22 @@ function sourceFromStatic(source){
 }
 
 async function parseSourceCommand(env,command,{forCreate}){
-  if(!isRecord(command))throw validationError('Invalid source command');
+  if(!isRecord(command))throw new ValidationError('Invalid source command');
   const name=requiredText(command.name,'name',80);
   const listUrl=parseHttpsUrl(command.listUrl,'listUrl');
   const articlePattern=requiredText(command.articlePattern,'articlePattern',500);
-  if(!safePattern(articlePattern))throw validationError('articlePattern must be a valid regular expression');
+  if(!safePattern(articlePattern))throw new ValidationError('articlePattern must be a valid regular expression');
   const site=await env.DB.prepare('SELECT * FROM sites WHERE id=?').bind(command.siteId).first();
-  if(!site)throw validationError('Site not found');
-  if(listUrl.origin!==site.origin)throw validationError('listUrl must use the site origin');
+  if(!site)throw new ValidationError('Site not found');
+  if(listUrl.origin!==site.origin)throw new ValidationError('listUrl must use the site origin');
   const sampleArticleUrl=command.sampleArticleUrl?parseHttpsUrl(command.sampleArticleUrl,'sampleArticleUrl'):null;
-  if(forCreate&&!sampleArticleUrl)throw validationError('sampleArticleUrl is required');
-  if(sampleArticleUrl&&sampleArticleUrl.origin!==site.origin)throw validationError('sampleArticleUrl must use the site origin');
-  if(sampleArticleUrl&&!new RegExp(articlePattern).test(sampleArticleUrl.pathname))throw validationError('sampleArticleUrl must match articlePattern');
+  if(forCreate&&!sampleArticleUrl)throw new ValidationError('sampleArticleUrl is required');
+  if(sampleArticleUrl&&sampleArticleUrl.origin!==site.origin)throw new ValidationError('sampleArticleUrl must use the site origin');
+  if(sampleArticleUrl&&!new RegExp(articlePattern).test(sampleArticleUrl.pathname))throw new ValidationError('sampleArticleUrl must match articlePattern');
   const refreshIntervalSec=command.refreshIntervalSec??86400;
-  if(!Number.isSafeInteger(refreshIntervalSec)||refreshIntervalSec<1800||refreshIntervalSec>604800)throw validationError('refreshIntervalSec must be an integer from 1800 to 604800');
+  if(!Number.isSafeInteger(refreshIntervalSec)||refreshIntervalSec<1800||refreshIntervalSec>604800)throw new ValidationError('refreshIntervalSec must be an integer from 1800 to 604800');
   const timezone=Intl.supportedValuesOf('timeZone').includes(command.timezone)?command.timezone:null;
-  if(!timezone)throw validationError('timezone is not supported');
+  if(!timezone)throw new ValidationError('timezone is not supported');
   return {siteId:site.id,name,origin:site.origin,listUrl,adapterKey:'cqu-generic',articlePattern,
     refreshIntervalSec,timezone,sampleArticleUrl,
     baselineCutoffAt:forCreate?new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()):parseBaselineCutoff(command.baselineCutoffAt)};
@@ -637,7 +637,7 @@ function commandToCurrent(source){
 
 function parseBaselineCutoff(value){
   if(value===undefined||value===null)return null;
-  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||Number.isNaN(Date.parse(value)))throw validationError('baselineCutoffAt must be a YYYY-MM-DD date');
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||Number.isNaN(Date.parse(value)))throw new ValidationError('baselineCutoffAt must be a YYYY-MM-DD date');
   return value;
 }
 
@@ -645,14 +645,14 @@ async function parseUpdate({name,enabled}){
   const values={};
   if(name!==undefined)values.name=requiredText(name,'name',80);
   if(enabled!==undefined){
-    if(typeof enabled!=='boolean')throw validationError('enabled must be boolean');
+    if(typeof enabled!=='boolean')throw new ValidationError('enabled must be boolean');
     values.enabled=enabled?1:0;
   }
   return values;
 }
 
 function requiredText(value,field,max){
-  if(typeof value!=='string'||!value.trim()||value.trim().length>max)throw validationError(`${field} is required`);
+  if(typeof value!=='string'||!value.trim()||value.trim().length>max)throw new ValidationError(`${field} is required`);
   return value.trim();
 }
 

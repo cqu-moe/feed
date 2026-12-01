@@ -1,11 +1,11 @@
-import {validationError} from './utils.mjs';
+import {ValidationError} from './utils.mjs';
 
 const trackingParameters=[/^utm_/i,/^fbclid$/i,/^gclid$/i,/^spm$/i];
 
 export function parseHttpsUrl(value,field){
-  if(typeof value!=='string'||value.length>2000)throw validationError(`${field} must be an HTTPS URL`);
-  let url;try{url=new URL(value);}catch{throw validationError(`${field} must be an HTTPS URL`);}
-  if(url.protocol!=='https:'||url.username||url.password||!url.hostname.includes('.'))throw validationError(`${field} must be an HTTPS URL`);
+  if(typeof value!=='string'||value.length>2000)throw new ValidationError(`${field} must be an HTTPS URL`);
+  let url;try{url=new URL(value);}catch{throw new ValidationError(`${field} must be an HTTPS URL`);}
+  if(url.protocol!=='https:'||url.username||url.password||!url.hostname.includes('.'))throw new ValidationError(`${field} must be an HTTPS URL`);
   return url;
 }
 

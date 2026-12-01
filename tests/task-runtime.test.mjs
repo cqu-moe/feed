@@ -426,6 +426,23 @@ test('admin capture task entrance rejects anonymous, ordinary-session, and legac
   }
 });
 
+test('admin capture validation distinguishes an invalid article id from a missing article',async()=>{
+  const {mf,admin}=await fixture();
+  try{
+    for(const [id,status,message] of [
+      ['invalid',400,'articleId must be a 24-character lowercase hex id'],
+      ['0'.repeat(24),404,'Article not found'],
+    ]){
+      const response=await mf.dispatchFetch('https://feed.test/internal/capture-tasks',{
+        method:'POST',headers:{...admin.headers,'Content-Type':'application/json'},
+        body:JSON.stringify({articleId:id,requestId:'capture-validation'}),
+      });
+      assert.equal(response.status,status);
+      assert.deepEqual(await response.json(),{error:message});
+    }
+  }finally{await mf.dispose();}
+});
+
 test('capture task creation stays disabled by default while authenticated status reads remain available',async()=>{
   const {mf,db,admin}=await fixture({runtimeEnabled:false,crawlEnabled:false});
   try{

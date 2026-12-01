@@ -2,11 +2,11 @@ import {workflowInstanceId} from './workflow-attempt.mjs';
 import {createOutboxDispatcher,launchDelaySeconds,launchReplayWindow} from './outbox-dispatch.mjs';
 import {backfillTaskSql,backfillFailureStatement,retainDiscoveryAdmissions} from './backfill-control.mjs';
 import {createMail,handleMailMessage} from './notification-mail.mjs';
-import {clampedInteger,cleanError,sha} from './utils.mjs';
+import {clampedInteger,cleanError,sha,ValidationError} from './utils.mjs';
 import {createSources} from './sources.mjs';
 import {isRecord} from '../shared/json-record.mjs';
 import {reconcileRevision} from './archive-reconcile.mjs';
-import {ValidationError,launchDedupeKey,launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
+import {launchDedupeKey,launchOutboxId,launchOutboxStatement} from './task-statements.mjs';
 import {createNotifications} from './notifications.mjs';
 import {captureFailure} from './capture-error.mjs';
 import {browserTaskKind,claimSiteExecution,delayBusyLaunch,releaseOwnedSiteExecution} from './site-scheduler.mjs';
@@ -29,7 +29,7 @@ export function createTaskRuntime(env,{now=()=>Date.now(),queue=env.FEED_JOBS,wo
       if(!idPattern.test(articleId??''))throw new ValidationError('articleId must be a 24-character lowercase hex id');
       if(!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId??''))throw new ValidationError('requestId must contain 8-100 URI-safe characters');
       const row=await env.DB.prepare('SELECT id,source_id,status FROM articles WHERE id=?').bind(articleId).first();
-      if(!row)throw new ValidationError('Article not found');
+      if(!row)throw new ValidationError('Article not found',404);
       if(row.status==='linked')throw new ValidationError('此条目仅收录外部原文链接');
       const source=await createSources(env).find(row.source_id);
       if(!source)throw new ValidationError('Article source is not configured');
@@ -633,8 +633,6 @@ function classifyLimit(message){
 function recovered(value){return Number(value);}
 export function requireCrawlRuntime(env){
   if(env.TASK_RUNTIME_ENABLED==='true'&&env.CRAWL_ENABLED==='true')return;
-  const error=new ValidationError('Crawl task runtime is disabled');
-  error.status=503;
-  throw error;
+  throw new ValidationError('Crawl task runtime is disabled',503);
 }
 class SchemaError extends Error{}

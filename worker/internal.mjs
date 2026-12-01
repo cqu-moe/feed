@@ -1,7 +1,6 @@
-import {ValidationError} from './task-statements.mjs';
 import {createMail} from './notification-mail.mjs';
 import {Buffer} from 'node:buffer';
-import {json,validationError} from './utils.mjs';
+import {json,ValidationError} from './utils.mjs';
 import {adminAuthorizationError} from './auth.mjs';
 import {createArchive} from './archive.mjs';
 import {isRecord} from '../shared/json-record.mjs';
@@ -221,7 +220,7 @@ export async function internalRoute(request,env,ctx){
         await runtime.dispatchDueOutbox().catch(()=>{});
         return json(submitted,202);
       }catch(error){
-        if(error instanceof ValidationError)return json({error:error.message},error.message==='Article not found'?404:400);
+        if(error instanceof ValidationError)return json({error:error.message},error.status);
         throw error;
       }
     }
@@ -320,17 +319,17 @@ export async function internalRoute(request,env,ctx){
 
 async function readJson(request){
   const bytes=new Uint8Array(await request.arrayBuffer());
-  if(bytes.byteLength>65536)throw validationError('JSON body too large');
-  try{return JSON.parse(new TextDecoder().decode(bytes));}catch{throw validationError('Invalid JSON');}
+  if(bytes.byteLength>65536)throw new ValidationError('JSON body too large');
+  try{return JSON.parse(new TextDecoder().decode(bytes));}catch{throw new ValidationError('Invalid JSON');}
 }
 
 function validationResponse(error){
-  if(error?.name==='ValidationError'||error?.name==='NotificationError')return json({error:error.message},error.status??400);
+  if(error instanceof ValidationError||error?.name==='NotificationError')return json({error:error.message},error.status??400);
   throw error;
 }
 
 function operationsResponse(error){
-  if(error instanceof OperationsError||error instanceof ValidationError||error?.name==='ValidationError')
-    return json({error:error.message},error.status??400);
+  if(error instanceof OperationsError||error instanceof ValidationError)
+    return json({error:error.message},error.status);
   throw error;
 }

@@ -66,10 +66,12 @@ export async function reserveBudget(env, kind, limit) {
   return row.used;
 }
 
-export function validationError(message){
-  const error=new Error(message);
-  error.name='ValidationError';
-  return error;
+export class ValidationError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.name = 'ValidationError';
+    this.status = status;
+  }
 }
 
 export function clampedInteger(value,fallback,min,max){
