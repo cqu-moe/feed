@@ -164,7 +164,7 @@
   border-radius: var(--radius-md);
 }
 
-.notice-tree-item { padding-inline-start: var(--space-9, 2.25rem); }
+.notice-tree-item { padding-inline-start: var(--space-8); }
 .notice-tree-item label { font-weight: 400; }
 .notice-tree label {
   flex: 1;
@@ -267,8 +267,14 @@
   text-wrap: pretty;
 }
 
+.notice-title,
+.notice-match a {
+  display: flex;
+  align-items: center;
+  min-block-size: 24px;
+}
+
 .notice-title {
-  display: block;
   color: var(--foreground);
   text-decoration: none;
   text-underline-offset: 4px;
@@ -289,6 +295,7 @@
 }
 
 .notice-match a {
+  inline-size: fit-content;
   color: var(--link);
   text-underline-offset: 3px;
 }
@@ -367,7 +374,8 @@
   .notice-hit { -webkit-line-clamp: 4; }
 }
 
-@media (pointer: coarse) {
-  .notice-title { padding-block: var(--space-3); margin-block: calc(-1 * var(--space-3)); }
+@media (any-pointer: coarse) {
+  .notice-row { padding-block: var(--space-2); }
+  .notice-title, .notice-match a { min-inline-size: 44px; min-block-size: 44px; }
   .notice-controls button, .notice-presets button, .notice-filter-actions button { min-height: 44px; }
 }

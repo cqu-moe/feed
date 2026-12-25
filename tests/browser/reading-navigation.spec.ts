@@ -1,5 +1,40 @@
 import { test, expect, articleId, installReadingRoutes } from './fixtures';
 
+test.describe('touch search results', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('the title and PDF hit have separate 44px targets all the way to their edges', async ({ page }) => {
+    const { detail } = await installReadingRoutes(page, { kind: 'pdf' });
+    const match = { label: '通知原件 · 第 2 页', href: `/reader/${articleId}/attachment-1.pdf?page=2` };
+    await page.route('**/api/articles?*', route => route.fulfill({
+      json: { articles: [{ ...detail.article, title: '考试通知', match }], total: 1, page: 1, pageSize: 20, searchKind: 'related' },
+    }));
+    await page.goto('/?q=考试');
+    const title = page.getByRole('link', { name: '考试通知', exact: true });
+    const pdf = page.getByRole('link', { name: match.label });
+    await expect(pdf).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const link of [title, pdf]) {
+      const hit = await link.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const at = (y: number) => document.elementFromPoint(box.left + 20, y)?.closest('a') === el;
+        return { width: box.width, height: box.height, top: at(box.top + 1), bottom: at(box.bottom - 1) };
+      });
+      expect(hit.width).toBeGreaterThanOrEqual(44);
+      expect(hit.height).toBeGreaterThanOrEqual(44);
+      expect(hit.top && hit.bottom).toBe(true);
+    }
+    const box = (await title.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual((await pdf.boundingBox())!.y);
+    await title.tap({ position: { x: 20, y: box.height - 2 } });
+    await expect(page).toHaveURL(`/articles/${articleId}`);
+    await page.goBack();
+    await pdf.tap({ position: { x: 20, y: 2 } });
+    await expect(page).toHaveURL(match.href);
+    await expect(page.getByText('2 / 2')).toBeVisible();
+  });
+});
+
 test('Chinese search opens the reading route and browser Back restores the search', async ({ page }) => {
   const { detail } = await installReadingRoutes(page);
   await page.goto('/');

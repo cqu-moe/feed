@@ -5,6 +5,7 @@ import {
   AlertDescription,
   AlertTitle,
   Button,
+  PageHeader,
   PageState,
   Sheet,
   SheetContent,
@@ -382,8 +383,8 @@ export function ArticleDetailPage() {
           </Button>
         </div>}
       </nav>
-      <header className="feed-reading-header">
-        <h1>{article.title}</h1>
+      <div className="feed-reading-header">
+        <PageHeader title={article.title} />
         <div className="feed-reading-meta">
           <span>{article.sourceName}{article.publishedAt && <>
             {' · '}<time dateTime={article.publishedAt}>发布 {formatPublicationDate(article.publishedAt)}</time>
@@ -406,7 +407,7 @@ export function ArticleDetailPage() {
             )}
           </div>
         </div>
-      </header>
+      </div>
     </>
   );
   if (linked) return <article className="feed-reading-page">{header}</article>;

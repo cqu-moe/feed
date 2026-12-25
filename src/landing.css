@@ -53,7 +53,7 @@
   max-width: 22em;
   margin-block: var(--space-5) var(--space-8);
   color: var(--muted-foreground);
-  font-size: clamp(var(--text-base), 1.45vw, var(--text-xl));
+  font-size: var(--text-lg);
   text-wrap: pretty;
   line-height: 1.8;
 }
@@ -350,7 +350,7 @@
   .fl-stamp { grid-row: 1; width: min(80%, 20rem); }
   .fl-trace { width: 10%; }
   .fl-intro h1 { font-size: clamp(2rem, 10vw, 3rem); }
-  .fl-intro h1 + p { margin: var(--space-3) auto var(--space-6); font-size: clamp(var(--text-sm), 4vw, var(--text-base)); }
+  .fl-intro h1 + p { margin: var(--space-3) auto var(--space-6); font-size: var(--text-base); }
   .fl-intro .fl-access { margin-top: var(--space-3); font-size: var(--text-xs); }
   .fl-guide { grid-template-columns: minmax(0, 1fr); gap: var(--space-6); padding-block: 16svh var(--space-6); }
   .fl-envelope { width: min(68%, 17rem); }
