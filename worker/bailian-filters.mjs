@@ -39,34 +39,29 @@ function dateTags(from,to){
 // D1 always enforces the exact selection, including secondary memberships.
 const maxMemberTags=Math.floor(700/22);
 
-async function sourceRecallTags(selected,sources){
-  if(selected.length<=maxMemberTags)return Promise.all(selected.map(s=>memberTag('c',s.id)));
+async function exactSourceTags(ids,sources){
+  if(ids.length<=maxMemberTags)return Promise.all(ids.map(id=>memberTag('c',id)));
 
-  const siteSizes=new Map(),groups=new Map();
-  for(const {siteId} of sources)siteSizes.set(siteId,(siteSizes.get(siteId)??0)+1);
-  for(const {siteId,id} of selected){
-    const group=groups.get(siteId)??{siteId,ids:[],useSite:false};
-    group.ids.push(id);
+  // Only complete sites are interchangeable with their columns. An unselected
+  // column could otherwise occupy the whole ranked window before D1 sees it.
+  const selected=new Set(ids),groups=new Map();
+  for(const {siteId,id} of sources){
+    const group=groups.get(siteId)??[];
+    group.push(id);
     groups.set(siteId,group);
   }
-
-  // Coalesce complete sites first. If still over budget, broaden as few
-  // candidates as possible per tag saved, keeping the remaining columns exact.
-  const candidates=[...groups.values()].filter(g=>g.siteId&&g.ids.length>1);
-  const cost=g=>(siteSizes.get(g.siteId)-g.ids.length)/(g.ids.length-1);
-  let count=selected.length;
-  for(const group of candidates.sort((a,b)=>cost(a)-cost(b))){
-    if(count<=maxMemberTags&&cost(group)>0)break;
-    group.useSite=true;
-    count-=group.ids.length-1;
+  const tags=[];
+  for(const [siteId,columns] of groups){
+    if(siteId&&columns.length>1&&columns.every(id=>selected.has(id))){
+      tags.push(memberTag('s',siteId));
+      for(const id of columns)selected.delete(id);
+    }
   }
-  // Even one tag per site cannot fit. Leave this group to D1, preserving dates.
-  if(count>maxMemberTags)return [];
-  return Promise.all([...groups.values()].flatMap(group=>group.useSite
-    ?[memberTag('s',group.siteId)]:group.ids.map(id=>memberTag('c',id))));
+  for(const id of selected)tags.push(memberTag('c',id));
+  return Promise.all(tags);
 }
 
-export async function noticeFilters(params,sources){
+export function noticeFilters(params,sources){
   const site=params.get('site')||'';
   const sourceIds=[...new Set(params.getAll('source').filter(Boolean))];
   const from=params.get('from')||'',to=params.get('to')||'';
@@ -76,14 +71,22 @@ export async function noticeFilters(params,sources){
   if(selected.some(s=>!s))return {error:'未知来源'};
   if(site&&(!sources.some(s=>s.siteId===site)||selected.some(s=>s.siteId!==site)))return {error:'部门与栏目不匹配'};
   const ids=sourceIds.length?sourceIds:site?sources.filter(s=>s.siteId===site).map(s=>s.id):[];
-  const tagGroups=[];
-  if(site)tagGroups.push([await memberTag('s',site)]);
-  if(selected.length){
-    const tags=await sourceRecallTags(selected,sources);
-    if(tags.length)tagGroups.push(tags);
+  return {site,source:sourceIds[0]||'',from,to,sourceIds:ids};
+}
+
+// Build remote tags only for keyword search. Each request ANDs its own
+// column union with the same site and date constraints.
+export async function searchTagBatches({site,source,sourceIds,from,to},sources){
+  const siteTag=site?await memberTag('s',site):null;
+  const sites=siteTag?[[siteTag]]:[];
+  const dates=from||to?[dateTags(from,to)]:[];
+  const tags=source?await exactSourceTags(sourceIds,sources):[];
+  if(!tags.length||(tags.length===1&&tags[0]===siteTag))return [[...sites,...dates]];
+  const batches=[];
+  for(let i=0;i<tags.length;i+=maxMemberTags){
+    batches.push([...sites,tags.slice(i,i+maxMemberTags),...dates]);
   }
-  if(from||to)tagGroups.push(dateTags(from,to));
-  return {site,source:sourceIds[0]||'',from,to,sourceIds:ids,tagGroups};
+  return batches;
 }
 
 export function noticeWhere(filters,daySql,dynamic){

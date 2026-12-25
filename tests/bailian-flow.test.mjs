@@ -2,6 +2,70 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {searchFixture,seedSources,notice,site} from './helpers/bailian-fixture.mjs';
 import {buildSearchTags} from '../worker/bailian-filters.mjs';
+import {relatedCandidateLimit} from '../worker/article-read-queries.mjs';
+
+test('adding a 32nd site cannot push an eligible notice out of the remote candidate window',async t=>{
+  const day='2026-12-01',requests=[];
+  const sources=Array.from({length:33},(_,i)=>({
+    siteId:String(100+i).padStart(24,'0'),sourceId:'src'+i,
+  }));
+  const ranked=[];
+  let failLastBatch=false;
+  const f=await searchFixture(t,`import {apiRoute} from './worker/api.mjs';
+    export default {fetch(req,env){return apiRoute(req,env)}};`,{outbound:async req=>{
+    assert.ok(req.url.endsWith('/knowledge/search'));
+    const groups=(await req.json()).kb_search_configs[0].search_filters;
+    requests.push(groups);
+    const matches=ranked.filter(row=>groups.every(group=>group.tags.some(tag=>row.tags.includes(tag))));
+    if(failLastBatch&&matches.some(row=>row.id===last))return new Response(null,{status:503});
+    const nodes=matches.slice(0,relatedCandidateLimit).map(row=>({metadata:{doc_id:row.id,content:'补考通知'}}));
+    return Response.json({success:true,status:'SUCCESS',data:{nodes}});
+  }});
+  const db=f.db;
+  await db.batch(sources.flatMap(({siteId,sourceId})=>[
+    db.prepare('INSERT INTO sites(id,name,origin,enabled,created_at,updated_at) VALUES (?,?,?,1,0,0)')
+      .bind(siteId,sourceId,'https://'+sourceId+'.test'),
+    db.prepare('INSERT INTO sources(id,site_id,name,url) VALUES (?,?,?,?)')
+      .bind(sourceId,siteId,sourceId,'https://'+sourceId+'.test/'),
+  ]));
+  async function index(letter,...members){
+    const id=letter.repeat(24);
+    await db.prepare(`INSERT INTO articles(id,source_id,url,title,published_at,discovered_at,status,body_text)
+      VALUES (?,?,?,'补考通知',?,?,'complete','补考通知')`).bind(id,members[0].sourceId,'https://school.test/'+id,day,day).run();
+    for(const member of members.slice(1)){
+      await db.prepare(`INSERT INTO article_sources(article_id,source_id,first_seen_at,last_seen_at,discovery_class,date_precision,source_timezone)
+        VALUES (?,?,0,0,'migrated','day','Asia/Shanghai')`).bind(id,member.sourceId).run();
+    }
+    ranked.push({id,tags:await buildSearchTags(members,day)});
+    return id;
+  }
+  // A popular, unselected column fills the entire unfiltered top K with fragments.
+  const noise={id:'unselected',tags:await buildSearchTags([sources[32]],day)};
+  ranked.push(...Array(relatedCandidateLimit).fill(noise));
+  const first=await index('a',sources[0]);
+  const second=await index('b',sources[1]);
+  const last=await index('c',sources[31]);
+  const shared=await index('d',sources[0],sources[31]);
+  await db.prepare('UPDATE bailian_notices SET projected=generation').run();
+  await db.prepare(`INSERT INTO bailian_files(id,article_id,generation,slot,label,fingerprint,file_id,state)
+    SELECT article_id,article_id,generation,'body','正文','test',article_id,'ready' FROM bailian_notices`).run();
+  const params=new URLSearchParams({q:'补考',from:day,to:day});
+  for(const s of sources.slice(0,31))params.append('source',s.sourceId);
+  const query=async()=>f.fetch('/api/articles?'+params);
+  const ids=async()=>(await (await query()).json()).articles.map(row=>row.id);
+  assert.deepEqual(await ids(),[first,second,shared]);
+  assert.equal(requests.length,1);
+  params.append('source',sources[31].sourceId);
+  assert.deepEqual(await ids(),[first,last,second,shared],'merge by local rank and deduplicate shared notices');
+  assert.deepEqual(requests.slice(1).map(groups=>groups[0].tags.length).sort((a,b)=>a-b),[1,31]);
+  for(const groups of requests)assert.deepEqual(groups[1].tags,requests[0][1].tags);
+  failLastBatch=true;
+  assert.equal((await query()).status,503,'a failed batch must not silently return a partial page');
+  params.delete('q');
+  const before=requests.length;
+  assert.equal((await (await query()).json()).total,4);
+  assert.equal(requests.length,before,'browsing does not call the provider');
+});
 
 test('HTTP upload, file-level import and ranked Chinese searches round-trip through D1 and R2',async t=>{
   const files=new Map(),queries=[];let serial=0,fail=false,providerChunk=null;
@@ -80,9 +144,13 @@ test('HTTP upload, file-level import and ranked Chinese searches round-trip thro
   const selectedBoundarySources=['jwc','second',...Array.from({length:30},(_,i)=>'extra-'+i)];
   const boundaryParams=new URLSearchParams({q:'边界召回'});
   for(const sourceId of selectedBoundarySources)boundaryParams.append('source',sourceId);
+  const beforeBoundary=queries.length;
   const boundary=await query(boundaryParams);
-  assert.deepEqual(boundary.articles.map(row=>row.id),[memberArticle],'site recall is narrowed by D1 and additional memberships remain eligible');
-  assert.deepEqual(queries.at(-1).kb_search_configs[0].search_filters,[{tags:[(await buildSearchTags([{siteId:site}],null))[0]]}]);
+  assert.deepEqual(boundary.articles.map(row=>row.id),[memberArticle],'D1 checks secondary memberships and duplicate results collapse');
+  const groups=queries.slice(beforeBoundary).map(request=>request.kb_search_configs[0].search_filters);
+  assert.equal(groups.length,2);
+  const expectedTags=await buildSearchTags(selectedBoundarySources.map(sourceId=>({sourceId})),null);
+  assert.deepEqual(groups.flatMap(group=>group[0].tags).sort(),expectedTags);
   const boundaryListParams=new URLSearchParams();
   for(const sourceId of selectedBoundarySources)boundaryListParams.append('source',sourceId);
   const boundaryList=await query(boundaryListParams);
