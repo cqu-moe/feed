@@ -89,12 +89,12 @@ before(async () => {
           return btoa(binary);
         }
 
-        function page(variant, incomplete = false) {
+        function page(url, variant, incomplete = false) {
           if (variant === 'pdf-only') {
             const snapshot = \`<html><body><main><h1>PDF-only notice</h1><a href="${bodyPdfUrl}">通知正文.pdf</a></main></body></html>\`;
             return {
               bodyRecognized: true,
-              page: { url: ${JSON.stringify(pdfOnlyArticleUrl)} },
+              page: { url },
               bodyText: '',
               errors: [],
               artifacts: [
@@ -118,7 +118,7 @@ before(async () => {
           const attachmentUrl = 'https://jwc.cqu.edu.cn/system/_content/download.jsp?urltype=1501&file.pdf';
           return {
             bodyRecognized: true,
-            page: { url: ${JSON.stringify(articleUrl)} },
+            page: { url },
             heading: providerState.heading ?? (variant.startsWith('truncated-title') ? '关于开展重庆大学2026—2027学' : undefined),
             bodyText: body,
             errors: [],
@@ -136,7 +136,7 @@ before(async () => {
           while (providerState.hold) await new Promise(resolve => setTimeout(resolve, 20));
           if (providerState.failAfterCapture) providerState.failNextD1 = true;
           const incomplete = providerState.variant.endsWith('incomplete');
-          const capturedPage = page(providerState.variant, incomplete);
+          const capturedPage = page(url, providerState.variant, incomplete);
           return {
             markdown: capturedPage.bodyText,
             rawHtml: '<html><body><main>provider raw html</main></body></html>',
@@ -378,6 +378,7 @@ before(async () => {
           AUTH_BASE_URL: authOrigin,
           BRIDGE_SECRET: 'test-bridge-secret',
           TASK_RUNTIME_ENABLED: 'true',
+          SOURCE_MANAGEMENT_ENABLED: 'true',
           CRAWL_ENABLED: 'true',
           ARCHIVE_VERSIONS_ENABLED: 'true',
           ARCHIVE_READS_ENABLED: 'true',
@@ -419,6 +420,7 @@ before(async () => {
     '0009_subscriptions.sql',
     '0010_subscription_editing.sql',
     '0013_notification_matching.sql',
+    '0015_history_backfill.sql',
     '0019_site_execution_leases.sql',
   ]) {
     await applyMigration(db, await readFile(`migrations/${name}`, 'utf8'));
@@ -678,6 +680,44 @@ test('legacy truncated titles are restored while new short titles and frozen arc
       assert.equal((await countEvents()).n, before.n + Number(contentChanged));
     }
   }
+});
+
+test('science footer titles are corrected for reading and search without a new content event', async () => {
+  const id = '666666666666666666666666';
+  const title = 'College Colloquium--Solving Convolution-type Integral Equations using Preconditioned Neural Operators';
+  const origin = 'https://sci.cqu.edu.cn';
+  const cookie = await login();
+  await db.prepare("INSERT INTO sites(id,name,origin,created_at,updated_at) VALUES ('sci','数学与统计学院',?,0,0)").bind(origin).run();
+  await db.prepare(`INSERT INTO sources(id,site_id,name,url,list_url,config_json)
+    VALUES ('sci-talks','sci','学术活动',?,?,?)`)
+    .bind(origin, origin + '/xs.htm', JSON.stringify({articlePattern:'^/info/[0-9]+/[0-9]+[.]htm$'})).run();
+  await db.prepare(`INSERT INTO articles(id,source_id,url,title,published_at,discovered_at)
+    VALUES (?,'sci-talks',?,?,'2026-12-24','2026-12-24')`).bind(id, origin + '/info/1290/9116.htm', title).run();
+  await provider({ heading: '关于我们' });
+  await capture('old-science-heading', 'talk', id);
+  const current = await detail(id, undefined, cookie);
+  assert.equal(current.article.title, title);
+  assert.equal((await revisions(id, cookie)).revisions[0].title, title);
+  assert.equal((await db.prepare('SELECT title FROM article_revisions WHERE id=?').bind(current.revision.id).first()).title, '关于我们');
+  for (const q of ['', 'Neural Operators', '中文正文', '关于我们']) {
+    const listing = await json(miniflare.dispatchFetch(`${feedOrigin}/api/articles?${new URLSearchParams({ q })}`, {
+      headers: { Cookie: cookie },
+    }));
+    assert.equal(listing.articles.find(row => row.id === id)?.title, q === '关于我们' ? undefined : title, q);
+  }
+  await provider({ heading: title });
+  await capture('fixed-science-heading', 'talk', id);
+  assert.equal((await detail(id, undefined, cookie)).revision.changeKind, 'presentation_only');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM content_events WHERE article_id=?').bind(id).first()).n, 1);
+
+  // The same words can be a legitimate heading on a different site.
+  const other = '777777777777777777777777';
+  await db.prepare(`INSERT INTO articles(id,source_id,url,title,published_at,discovered_at)
+    VALUES (?,'jwc','https://jwc.cqu.edu.cn/info/1082/77.htm','部门简介','2026-12-24','2026-12-24')`).bind(other).run();
+  await provider({ heading: '关于我们' });
+  await capture('other-site-heading', 'about', other);
+  assert.equal((await detail(other, undefined, cookie)).article.title, '关于我们');
+  await provider({ heading: null });
 });
 
 async function submit(requestId, id = articleId) {

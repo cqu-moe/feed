@@ -58,7 +58,22 @@ async function captchaPage(input,findContent,fileTarget) {
     report.bodyText = content.innerText.trim();
     report.bodyHtml = content.innerHTML;
     report.bodyCapturedAt = new Date().toISOString();
-    report.heading = document.querySelector('h1, .title')?.innerText?.trim() || input.title || document.title;
+    // Generic .title elements also label site navigation and footers. Only
+    // promote a heading corroborated by the page title and the listing prefix.
+    const normalize=value=>value.normalize('NFKC').replace(/[\s\u200b●•·—–_-]/g,'');
+    const pageTitle=normalize(document.title),listed=normalize(input.title||'');
+    const prefix=normalize(input.title?.slice(0,18)||'');
+    let best=pageTitle.includes(listed)?listed:'';
+    report.heading=input.title||document.title;
+    for(const element of document.querySelectorAll('h1, h2, .title')){
+      if(element.closest('nav, aside, footer, [hidden]')||!element.checkVisibility({visibilityProperty:true}))continue;
+      const text=element.innerText?.trim();
+      if(!text)continue;
+      const key=normalize(text);
+      if(key.length<=best.length||!key.startsWith(prefix)||!pageTitle.includes(key))continue;
+      report.heading=text;
+      best=key;
+    }
     report.dateText = document.querySelector('meta[name=\"PubDate\"]')?.content || document.body.innerText.slice(0,4000);
     const candidates=[],pdfUrls=new Set();
     for(const a of document.querySelectorAll('a[href],iframe[src],embed[src],object[data]')){

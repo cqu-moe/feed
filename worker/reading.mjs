@@ -17,6 +17,11 @@ export function readingText(value) {
 }
 export const readingExcerpt = value => readingText(value).replace(/\s+/g, ' ').slice(0,180);
 
-// Restore the known pre-fix captures (before 2026-11-03 04:45 UTC), without changing frozen archives or later title edits.
-export const readingTitleSql = (title, original, observedAt) =>
-  `CASE WHEN ${observedAt}<1793681100000 AND length(${title})=18 AND substr(${original},1,18)=${title} THEN ${original} ELSE ${title} END`;
+// Keep frozen revisions intact. The science site used .title for its footer,
+// and captures before 2026-11-03 04:45 UTC could truncate titles to 18 characters.
+export const readingTitleSql = (title, article, observedAt) =>
+  `CASE WHEN ${title}='关于我们' AND ${article}.url GLOB 'https://sci.cqu.edu.cn/info/*'
+          AND trim(${article}.title)<>'' THEN ${article}.title
+        WHEN ${observedAt}<1793681100000 AND length(${title})=18 AND substr(${article}.title,1,18)=${title}
+          THEN ${article}.title
+        ELSE ${title} END`;

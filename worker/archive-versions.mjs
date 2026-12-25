@@ -31,7 +31,7 @@ export async function commitCaptureRevision(env,capture,context){
   const previous=await env.DB.prepare(`SELECT id,state,raw_fingerprint,semantic_fingerprint FROM article_revisions
     WHERE article_id=? AND revision_no<? ORDER BY revision_no DESC LIMIT 1`).bind(capture.articleId,capture.revisionNo).first();
   const previousReady=await env.DB.prepare(`SELECT r.semantic_fingerprint,r.fingerprint_version,r.title,
-      ${readingTitleSql('r.title','a.title','r.observed_at')} AS reading_title
+      ${readingTitleSql('r.title','a','r.observed_at')} AS reading_title
     FROM article_revisions r JOIN articles a ON a.id=r.article_id
     WHERE r.article_id=? AND r.revision_no<? AND r.state='ready' ORDER BY r.revision_no DESC LIMIT 1`).bind(capture.articleId,capture.revisionNo).first();
   // An incomplete observation keeps its original inventory. A fresh capture may
@@ -148,7 +148,7 @@ const readableRevisionSql=`(r.state='ready' OR (
   AND NOT EXISTS(SELECT 1 FROM revision_requirements q WHERE q.revision_id=r.id AND q.required=1 AND q.kind<>'attachment' AND q.state<>'fulfilled')
 ))`;
 
-const revisionColumns=`r.id,r.article_id AS articleId,r.revision_no AS revisionNo,${readingTitleSql('r.title','a.title','r.observed_at')} AS title,r.state,r.observed_at AS observedAt,
+const revisionColumns=`r.id,r.article_id AS articleId,r.revision_no AS revisionNo,${readingTitleSql('r.title','a','r.observed_at')} AS title,r.state,r.observed_at AS observedAt,
   ${readableRevisionSql} AS readable,r.ready_at AS readyAt,r.change_kind AS changeKind,
   (SELECT COUNT(*) FROM revision_requirements q WHERE q.revision_id=r.id AND q.required=1 AND q.state<>'fulfilled') AS missingCount`;
 const iso=value=>value===null?null:new Date(value).toISOString();

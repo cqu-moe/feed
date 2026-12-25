@@ -3,6 +3,26 @@ import { resolve } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { makePdf } from './fixtures';
 
+test('capture distinguishes notice headings from navigation and footer titles',async({page})=>{
+  const {articlePageOptions}=await import(pathToFileURL(resolve('worker/page-action.mjs')).href);
+  const title='College Colloquium--Solving Convolution-type Integral Equations using Preconditioned Neural Operators';
+  for(const [listed,heading,nav] of [
+    [title,`<h2 class="tit">${title}</h2>`,''],
+    [title,'','学术活动'],
+    [title.slice(0,35),`<h2 class="tit">${title}</h2>`,'学术活动'],
+    [title.slice(0,35),`<h1>${title}</h1>`,'学术活动'],
+    [title.slice(0,35),`<div class="title">${title}</div>`,'学术活动'],
+  ]){
+    await page.setContent(`<title>${title}-重庆大学数学与统计学院</title>
+      ${nav ? `<nav><span class="title">${nav}</span></nav>` : ''}
+      <div class="detail-page">${heading}<div class="v_news_content">报告人及时间</div></div>
+      <div class="bottom"><div class="title clearfix">关于我们</div></div>`);
+    const args={title:listed,bundle:'throw Error("offline fixture")',options:{}};
+    const report=await page.evaluate<{heading:string}>(articlePageOptions(args).actions[0].script);
+    expect(report.heading).toBe(title);
+  }
+});
+
 test('a short wrapper with an extensionless embedded PDF keeps its original and snapshot when packing fails',async({page})=>{
   const url='https://school.test/info/123', title='奖学金公示', bytes=makePdf([{text:'SCHOLARSHIP NOTICE'}]);
   await page.route('https://school.test/**',route=>route.request().url().endsWith('/file/42')
