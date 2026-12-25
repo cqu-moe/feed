@@ -190,6 +190,7 @@ export function ArticleDetailPage() {
   const selectedRevisionId = params.get('revision') ?? '';
   const location = useLocation();
   const listSearch = typeof location.state?.listSearch === 'string' ? location.state.listSearch : '';
+  const restoreKey = typeof location.state?.restoreKey === 'string' ? location.state.restoreKey : '';
   const listUrl = listSearch ? '/?' + listSearch : '/';
   useLayoutEffect(() => { window.scrollTo(0, 0); }, [id]);
   const [state, setState] = useState<DetailState>({ kind: 'loading' });
@@ -305,7 +306,7 @@ export function ArticleDetailPage() {
         description="它可能尚未采集，或存档链接已发生变化。"
         action={
           <Button asChild variant="outline">
-            <Link to={listUrl}>
+            <Link to={listUrl} state={{ restoreKey }}>
               <ArrowLeft aria-hidden="true" />
               返回通知列表
             </Link>
@@ -367,7 +368,7 @@ export function ArticleDetailPage() {
   const header = (
     <>
       <nav className="feed-reading-toolbar" aria-label="通知操作">
-        <Link className="feed-back-link" to={listUrl}>
+        <Link className="feed-back-link" to={listUrl} state={{ restoreKey }}>
           <ArrowLeft aria-hidden="true" />返回通知列表
         </Link>
         {!linked && <div className="feed-reading-actions">

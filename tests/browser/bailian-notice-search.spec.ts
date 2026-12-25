@@ -243,9 +243,59 @@ test('refresh keeps a visible result until the new response, then presents empty
   try {
     await expect(page.getByText('正在更新…')).toBeVisible();
     await expect(title).toBeVisible();
+    await expect(title).toHaveAttribute('aria-disabled', 'true');
+    const detailRequests: string[] = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === `/api/articles/${detail.article.id}`) {
+        detailRequests.push(request.url());
+      }
+    });
+    // Locator.click waits for aria-disabled to clear. Send a real click now,
+    // while the replacement response is intentionally held back.
+    const box = (await title.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await title.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/q=%E6%9C%AA%E5%8F%91%E5%B8%83%E7%9A%84%E9%80%9A%E7%9F%A5/);
+    expect(detailRequests).toEqual([]);
   } finally { finish(); }
   await expect(page.getByText('没有找到匹配通知')).toBeVisible();
   await expect(title).toHaveCount(0);
   await page.getByRole('button', { name: '清除筛选' }).click();
   await expect(title).toBeVisible();
+});
+
+test('removing result tags preserves an unsubmitted search draft', async ({ page }) => {
+  const { detail } = await installReadingRoutes(page, { sources });
+  const requests: string[] = [];
+  await page.route('**/api/articles?*', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/api/articles') return route.fallback();
+    requests.push(url.search);
+    await route.fulfill({
+      json: { articles: [detail.article], total: 1, page: 1, pageSize: 20 },
+    });
+  });
+
+  await page.goto('/?q=已提交&source=academic&source=library&from=2026-09-01');
+  const searchBox = page.getByRole('searchbox', { name: '搜索通知' });
+  await expect(page.getByRole('link', { name: detail.article.title })).toBeVisible();
+  await searchBox.fill('尚未提交的新词');
+
+  await page.getByRole('button', { name: '移除日期 2026-09-01 起' }).click();
+  await expect(page).toHaveURL(/q=%E5%B7%B2%E6%8F%90%E4%BA%A4&source=academic&source=library$/);
+  await expect(searchBox).toHaveValue('尚未提交的新词');
+  await page.getByRole('button', { name: '移除教务处通知' }).click();
+  await expect(page).toHaveURL(/q=%E5%B7%B2%E6%8F%90%E4%BA%A4&site=library$/);
+  await expect(searchBox).toHaveValue('尚未提交的新词');
+  await expect.poll(() => requests.at(-1)).toBe('?q=%E5%B7%B2%E6%8F%90%E4%BA%A4&site=library');
+
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await expect(page).toHaveURL(/q=%E5%B0%9A%E6%9C%AA%E6%8F%90%E4%BA%A4%E7%9A%84%E6%96%B0%E8%AF%8D&site=library$/);
+  await expect(searchBox).toHaveValue('尚未提交的新词');
+  await page.goBack();
+  await expect(page).toHaveURL(/q=%E5%B7%B2%E6%8F%90%E4%BA%A4&site=library$/);
+  await expect(searchBox).toHaveValue('已提交');
+  await page.goForward();
+  await expect(searchBox).toHaveValue('尚未提交的新词');
 });

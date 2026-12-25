@@ -92,11 +92,100 @@ test('return link restores the selected row, filters, page and reading position'
   const content = await page.locator('.feed-reading-body').boundingBox();
   expect(content!.y).toBeLessThan(350);
   expect(content!.width).toBeGreaterThan(960);
+  await page.getByRole('button', { name: '历史版本' }).click();
+  await page.getByRole('button', { name: /查看版本/ }).last().click();
+  await expect(page.getByText(/正在阅读 .+ 的历史版本/)).toBeVisible();
   const back = page.getByRole('link', { name: '返回通知列表' });
   await expect(back).toHaveAttribute('href', '/?source=academic&from=2026-09-01&page=2');
   await back.click();
   await expect(page).toHaveURL(listUrl);
+  await expect(page.getByText(/正在阅读 .+ 的历史版本/)).toHaveCount(0);
   await expect(title).toBeFocused();
   await expect(page.getByText('第 2 / 3 页')).toBeVisible();
   await expect.poll(async () => Math.abs((await title.boundingBox())!.y - targetTop)).toBeLessThan(2);
+  await title.click();
+  await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(listUrl);
+  await expect(title).toBeFocused();
+  await expect.poll(async () => Math.abs((await title.boundingBox())!.y - targetTop)).toBeLessThan(2);
+  await page.goForward();
+  await expect(page.getByRole('heading', { level: 1, name: detail.article.title })).toBeVisible();
+  await page.goBack();
+  await expect(title).toBeFocused();
+  await expect.poll(async () => Math.abs((await title.boundingBox())!.y - targetTop)).toBeLessThan(2);
+});
+
+test('a PDF search hit restores the fifteenth row after Back and Forward', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 820 });
+  const { detail } = await installReadingRoutes(page, { kind: 'pdf' });
+  const readerHref = `/reader/${articleId}/attachment-1.pdf?page=2`;
+  const articles = Array.from({ length: 20 }, (_, index) => index === 14 ? {
+    ...detail.article,
+    match: { label: '附件：优异生通知原件.pdf', href: readerHref },
+  } : {
+    ...detail.article,
+    id: String(index + 1).padStart(24, '0'),
+    title: '教务处通知 ' + (index + 1),
+  });
+  await page.route('**/api/articles?*', route => route.fulfill({
+    json: { articles, total: 20, page: 1, pageSize: 20, searchKind: 'related' },
+  }));
+
+  await page.goto('/?q=优异生');
+  const readerHit = page.getByRole('link', { name: '附件：优异生通知原件.pdf' });
+  await expect(readerHit).toBeVisible();
+  const targetTop = await readerHit.evaluate(link => {
+    link.scrollIntoView({ block: 'center' });
+    return link.getBoundingClientRect().top;
+  });
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(500);
+  const listUrl = page.url();
+
+  await readerHit.click();
+  await expect(page).toHaveURL(new RegExp(`/reader/${articleId}/attachment-1\\.pdf\\?page=2$`));
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(listUrl);
+  await expect(readerHit).toBeFocused();
+  await expect.poll(async () => Math.abs((await readerHit.boundingBox())!.y - targetTop)).toBeLessThan(2);
+
+  await page.goForward();
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await page.goBack();
+  await expect(readerHit).toBeFocused();
+  await expect.poll(async () => Math.abs((await readerHit.boundingBox())!.y - targetTop)).toBeLessThan(2);
+});
+
+test('a late PDF response cannot cancel Back while the list session is being checked', async ({ page }) => {
+  const { detail } = await installReadingRoutes(page, { kind: 'pdf' });
+  const match = { label: '原件第 2 页', href: `/reader/${articleId}/attachment-1.pdf?page=2` };
+  await page.route('**/api/articles?*', route => route.fulfill({
+    json: { articles: [{ ...detail.article, match }], total: 1, page: 1, pageSize: 20, searchKind: 'related' },
+  }));
+  let releaseFile!: () => void;
+  let releaseList!: () => void;
+  const file = new Promise<void>(resolve => { releaseFile = resolve; });
+  const list = new Promise<void>(resolve => { releaseList = resolve; });
+  await page.route('**/api/files/**', async route => { await file; await route.fallback(); });
+  await page.goto('/?q=材料');
+  const listUrl = page.url();
+  const hit = page.getByRole('link', { name: match.label });
+  const pendingPdf = page.waitForRequest('**/api/files/**');
+  await hit.click();
+  await pendingPdf;
+  await page.route('**/api/session', async route => { await list; await route.fallback(); });
+  try {
+    const rechecking = page.waitForRequest('**/api/session');
+    await page.goBack();
+    await rechecking;
+    releaseFile();
+    await expect(page.getByText('PDF PAGE 2', { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(listUrl);
+  } finally {
+    releaseFile();
+    releaseList();
+  }
+  await expect(hit).toBeFocused();
+  await expect(page).toHaveURL(listUrl);
 });

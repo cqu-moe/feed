@@ -126,7 +126,7 @@ const native = base.extend<{ surfaces: Surfaces }>({
               frame: frame.getBoundingClientRect().toJSON(), scrollTop: region?.scrollTop,
               region: region?.getBoundingClientRect().toJSON(), toolbar: doc.querySelector('[role="toolbar"]')?.textContent,
               links: Array.from(doc.querySelectorAll('.linkAnnotation a')).map(link => ({ href: link.getAttribute('href'), box: link.getBoundingClientRect().toJSON() })),
-              pages: Array.from(doc.querySelectorAll('.feed-reader-page')).map(sheet => ({ box: sheet.getBoundingClientRect().toJSON(), offsetTop: (sheet as HTMLElement).offsetTop })) };
+              pages: Array.from(doc.querySelectorAll('.pdfViewer .page')).map(sheet => ({ box: sheet.getBoundingClientRect().toJSON(), offsetTop: (sheet as HTMLElement).offsetTop })) };
           }));
           await writeFile(join(out, `native-failure-${info.testId}.json`), JSON.stringify({ attemptId, testId: info.testId, frames, browserErrors }, null, 2));
         } catch (error) { errors.push(error); }

@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { Link, useOutletContext, useSearchParams } from 'react-router';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import {
   Alert,
   AlertDescription,
@@ -31,10 +31,14 @@ import {
 } from './components';
 import { captureFeedEvent } from './telemetry';
 import { emptyFilters, NoticeFilters, FilterTags, type Filters } from './notice-filters';
+import { rememberNoticePosition, restoreNoticePosition } from './notice-navigation';
+import { createSourceCatalog } from './source-catalog';
 import './notices.css';
 
 type SourceState = ReadingRequestState<Source[]>;
-type ArticleListState = ReadingRequestState<ArticleList>;
+type ArticleListState =
+  | Exclude<ReadingRequestState<ArticleList>, { kind: 'success' }>
+  | { kind: 'success'; data: ArticleList; search: string };
 
 function searchParams(query: string, filters: Filters, page = 1) {
   const params = new URLSearchParams();
@@ -68,6 +72,7 @@ function noticeExcerpt(article: ArticleListItem) {
 export function ArticlesPage() {
   usePageTitle('重大通知存档');
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
   const committedQuery = params.get('q') ?? '';
   const filters: Filters = {
     site: params.get('site') ?? '',
@@ -78,8 +83,6 @@ export function ArticlesPage() {
   const committedPage = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
   const search = searchParams(committedQuery, filters, committedPage).toString();
   const input = useRef<HTMLInputElement>(null);
-  const position = useOutletContext<RefObject<{ search: string; id: string; top: number } | null>>();
-  const [updating, setUpdating] = useState(false);
   const [sourceState, setSourceState] = useState<SourceState>({ kind: 'loading' });
   const [listState, setListState] = useState<ArticleListState>({ kind: 'loading' });
   const [sourceReloadKey, setSourceReloadKey] = useState(0);
@@ -100,18 +103,8 @@ export function ArticlesPage() {
 
   useLayoutEffect(() => {
     if (listState.kind !== 'success') return;
-    const saved = position.current;
-    position.current = null;
-    if (saved?.search === search) {
-      const link = document.getElementById('notice-' + saved.id);
-      if (link) {
-        link.focus({ preventScroll: true });
-        window.scrollBy(0, link.getBoundingClientRect().top - saved.top);
-        return;
-      }
-    }
-    window.scrollTo(0, 0);
-  }, [listState, position]);
+    restoreNoticePosition(location.key, listState.search, location.state?.restoreKey);
+  }, [listState]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -125,13 +118,12 @@ export function ArticlesPage() {
   useEffect(() => {
     const controller = new AbortController();
     if (searchOperation.current?.search !== search) searchOperation.current = null;
-    setUpdating(true);
     setListState(current => current.kind === 'success' ? current : { kind: 'loading' });
     const suffix = search ? '?' + search : '';
     requestJson(`/api/articles${suffix}`, parseArticleList, { signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) {
-        setUpdating(false);
-        setListState(readingRequestState(result));
+        const nextState = readingRequestState(result);
+        setListState(nextState.kind === 'success' ? { ...nextState, search } : nextState);
         const operation = searchOperation.current;
         if (operation?.search === search) {
           if (result.ok) {
@@ -173,16 +165,19 @@ export function ArticlesPage() {
     return () => controller.abort();
   }, [search, listReloadKey]);
 
-  const sources = sourceState.kind === 'success' ? sourceState.data : [];
+  const catalog = useMemo(() => createSourceCatalog(
+    sourceState.kind === 'success' ? sourceState.data : [],
+  ), [sourceState]);
   function commit(query: string, next: Filters, page = 1) {
     const params = searchParams(query, next, page);
-    if (input.current) input.current.value = query.trim();
     if (search === params.toString()) return;
     searchOperation.current = {
       search: params.toString(), id: crypto.randomUUID(), attemptId: crypto.randomUUID(), startedAt: performance.now(),
       hasQuery: Boolean(query.trim()), hasSourceFilter: Boolean(next.site || next.sources.length), page,
     };
-    setParams(params);
+    // Disable stale links in the same commit as the URL change. A quick
+    // Back must also see the submitted query before restoring the old one.
+    setParams(params, { flushSync: true });
   }
 
   function retrySearch() {
@@ -210,8 +205,26 @@ export function ArticlesPage() {
   }
 
   const hasFilters = Boolean(committedQuery || filters.site || filters.sources.length || filters.from || filters.to);
-  const relatedResults = listState.kind === 'success' && listState.data.searchKind === 'related';
-  const results = listState.kind === 'success' ? listState.data : null;
+  const resultList = listState.kind === 'success' ? listState : null;
+  const relatedResults = resultList?.data.searchKind === 'related';
+  const results = resultList?.data ?? null;
+  const resultSearch = resultList?.search ?? '';
+  const hasResultQuery = new URLSearchParams(resultSearch).has('q');
+  const updating = resultList !== null && resultList.search !== search;
+
+  const resultLink = {
+    state: { listSearch: resultSearch, restoreKey: location.key },
+    'aria-disabled': updating || undefined,
+    tabIndex: updating ? -1 : undefined,
+    onClick(event: MouseEvent<HTMLAnchorElement>) {
+      if (updating) {
+        event.preventDefault();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      rememberNoticePosition(location.key, resultSearch, event.currentTarget);
+    },
+  };
 
   return (
     <>
@@ -223,7 +236,9 @@ export function ArticlesPage() {
       <search className="notice-controls">
         <form className="notice-tools" action="/" method="get" onSubmit={event => {
           event.preventDefault();
-          commit(input.current?.value ?? '', filters);
+          const query = input.current?.value ?? '';
+          if (input.current) input.current.value = query.trim();
+          commit(query, filters);
         }}>
           <div className="notice-search">
             <Label className="sr-only" htmlFor="notice-query">搜索通知</Label>
@@ -234,11 +249,11 @@ export function ArticlesPage() {
           </div>
           <Button type="submit">搜索</Button>
         </form>
-        <NoticeFilters filters={filters} sources={sources} loading={sourceState.kind === 'loading'}
+        <NoticeFilters filters={filters} catalog={catalog} loading={sourceState.kind === 'loading'}
           onApply={next => commit(input.current?.value ?? committedQuery, next)} />
       </search>
       {hasFilters && <div className="notice-result-meta">
-        <FilterTags filters={filters} sources={sources} onApply={next => commit(committedQuery, next)} />
+        <FilterTags filters={filters} catalog={catalog} onApply={next => commit(committedQuery, next)} />
         <Button type="button" size="sm" variant="ghost" onClick={clearFilters}>
           <X aria-hidden="true" />清除筛选
         </Button>
@@ -274,7 +289,10 @@ export function ArticlesPage() {
           title="暂时无法加载通知"
           description={`${listState.message}筛选条件已保留，你可以重试。`}
           action={<><RetryButton onClick={retrySearch} />{committedQuery &&
-            <Button variant="outline" onClick={() => commit('', filters)}>按当前条件浏览</Button>}</>}
+            <Button variant="outline" onClick={() => {
+              if (input.current) input.current.value = '';
+              commit('', filters);
+            }}>按当前条件浏览</Button>}</>}
         />
       )}
       {listState.kind === 'not-found' && (
@@ -285,7 +303,7 @@ export function ArticlesPage() {
           action={<RetryButton onClick={retrySearch} />}
         />
       )}
-      {listState.kind === 'success' && listState.data.articles.length === 0 && (
+      {!updating && results?.articles.length === 0 && (
         <PageState
           state="empty"
           title={hasFilters ? '没有找到匹配通知' : '还没有采集到通知'}
@@ -303,29 +321,27 @@ export function ArticlesPage() {
             {results.articles.map(article => {
               const date = noticeDate(article);
               const excerpt = noticeExcerpt(article);
-              const [site, ...columns] = article.sourceName.split(' · ');
+              const origin = catalog.getOrigin(article.sourceId, article.sourceName);
               return (
                 <article className="notice-row" key={article.id}>
                   <div className="notice-main">
                     <h2>
-                      <Link id={'notice-' + article.id} className="notice-title" to={`/articles/${article.id}`}
-                        state={{ listSearch: search }} onClick={event => {
-                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                          position.current = { search, id: article.id, top: event.currentTarget.getBoundingClientRect().top };
-                        }}>
+                      <Link id={'notice-' + article.id} className="notice-title" to={`/articles/${article.id}`} {...resultLink}>
                         {article.title}
                       </Link>
                     </h2>
                     {article.match && (
                       <p className="notice-match">
-                        {article.match.href ? <Link to={article.match.href}>{article.match.label}</Link> : article.match.label}
+                        {article.match.href ? <Link id={'notice-match-' + article.id} to={article.match.href} {...resultLink}>
+                          {article.match.label}
+                        </Link> : article.match.label}
                       </p>
                     )}
-                    {excerpt && <p className={committedQuery ? 'notice-excerpt notice-hit' : 'notice-excerpt'}>{excerpt}</p>}
+                    {excerpt && <p className={hasResultQuery ? 'notice-excerpt notice-hit' : 'notice-excerpt'}>{excerpt}</p>}
                   </div>
                   <div className="notice-origin">
-                    <span>{site}</span>
-                    {columns.length > 0 && <span>{columns.join(' · ')}</span>}
+                    <span>{origin.site}</span>
+                    {origin.column && <span>{origin.column}</span>}
                   </div>
                   <div className="notice-end">
                     {date.value ? <time dateTime={date.value}>{date.label}</time> : <span>{date.label}</span>}

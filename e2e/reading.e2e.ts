@@ -179,7 +179,7 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   const wheelDistance = await browser.evaluate(() => {
     const doc = document.querySelector<HTMLIFrameElement>('iframe[title="通知原件.pdf PDF 预览"]')!.contentDocument!;
     const region = doc.querySelector('[aria-label="PDF 连续阅读"]')!.getBoundingClientRect();
-    const page = doc.querySelector('[aria-label="PDF 第 2 页"]')!.getBoundingClientRect();
+    const page = doc.querySelector('.pdfViewer .page[data-page-number="2"]')!.getBoundingClientRect();
     return page.top - region.top + Math.min(page.height, region.height) / 2 - region.height / 2;
   });
   try {
@@ -206,7 +206,7 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
         const doc = frame.contentDocument!, region = doc.querySelector('[aria-label="PDF 连续阅读"]')!;
         return { scrollTop: region.scrollTop, height: region.clientHeight, scrollHeight: region.scrollHeight,
           activePage: new URL(frame.contentWindow!.location.href).searchParams.get('page'),
-          pages: Array.from(doc.querySelectorAll('.feed-reader-page')).map(page => ({ top: (page as HTMLElement).offsetTop, height: page.clientHeight })) };
+          pages: Array.from(doc.querySelectorAll('.pdfViewer .page')).map(page => ({ top: (page as HTMLElement).offsetTop, height: page.clientHeight })) };
       });
       await writeFile(join(process.env.FEED_E2E_OUTPUT!, 'wheel-failure-evidence.json'), JSON.stringify({ wheelDistance, observed }, null, 2));
     } catch (captureError) { throw new AggregateError([error, captureError], 'PDF wheel assertion and observation both failed', { cause: error }); }
@@ -217,9 +217,9 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   await expect(originalFrame.getByText('1 / 3')).toBeVisible();
   await expect.poll(() => readerGeometry(browser)).toMatchObject({ page: 1, inScrollport: true, painted: true });
   const beforeInternalLink = await readerGeometry(browser);
-  await originalFrame.getByLabel('PDF 第 1 页').getByRole('link').click();
+  await originalFrame.locator('.pdfViewer .page[data-page-number="1"]').getByRole('link').click();
   await expect(originalFrame.getByText('3 / 3')).toBeVisible();
-  await expect(originalFrame.getByLabel('PDF 第 3 页')).toBeVisible();
+  await expect(originalFrame.locator('.pdfViewer .page[data-page-number="3"]')).toBeVisible();
   await expect.poll(() => readerGeometry(browser)).toMatchObject({ page: 3, inScrollport: true, painted: true });
   const beforeZoom = await readerGeometry(browser);
   await originalFrame.getByRole('button', { name: '放大' }).click();
@@ -335,7 +335,7 @@ test('FEED02 archive failures recover without fake content and denial is immedia
     if (sessionStorage.getItem('feed02-canvas-fault-injected') === '1') return;
     const fillRect = CanvasRenderingContext2D.prototype.fillRect;
     CanvasRenderingContext2D.prototype.fillRect = function (...args) {
-      if (this.canvas.isConnected && this.canvas.width > 100) {
+      if (this.canvas.width > 100 && this.canvas.height > 100) {
         CanvasRenderingContext2D.prototype.fillRect = fillRect;
         sessionStorage.setItem('feed02-canvas-fault-injected', '1');
         throw new Error('Browser canvas drawing temporarily unavailable');
@@ -411,7 +411,7 @@ async function readerGeometry(browser: Browser) {
     const doc = frame.contentDocument!;
     const page = Number(new URL(frame.contentWindow!.location.href).searchParams.get('page'));
     const region = doc.querySelector('[aria-label="PDF 连续阅读"]')!.getBoundingClientRect();
-    const sheet = doc.querySelector(`[aria-label="PDF 第 ${page} 页"]`)!;
+    const sheet = doc.querySelector(`.pdfViewer .page[data-page-number="${page}"]`)!;
     const box = sheet.getBoundingClientRect();
     const canvas = sheet.querySelector('canvas');
     const pixels = canvas?.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;

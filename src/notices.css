@@ -293,6 +293,12 @@
   text-underline-offset: 3px;
 }
 
+.notice-list[aria-busy='true'] a {
+  color: var(--muted-foreground);
+  cursor: progress;
+  text-decoration: none;
+}
+
 .notice-excerpt {
   display: -webkit-box;
   -webkit-box-orient: vertical;

@@ -1,5 +1,6 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { RouterProvider } from 'react-router/dom';
 import {
   createBrowserRouter,
   isRouteErrorResponse,
@@ -7,7 +8,6 @@ import {
   NavLink,
   Outlet,
   redirect,
-  RouterProvider,
   useLocation,
   useLoaderData,
   useNavigate,
@@ -129,7 +129,6 @@ const revalidateSession: ShouldRevalidateFunction = ({
 };
 
 function Layout() {
-  const listPosition = useRef<{ search: string; id: string; top: number } | null>(null);
   const { session } = useLoaderData() as RootLoader;
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -185,7 +184,7 @@ function Layout() {
     >
       <TelemetryRoute />
       <ContentContainer width="standard">
-        <Outlet context={listPosition} />
+        <Outlet />
       </ContentContainer>
     </AppShell>
   );

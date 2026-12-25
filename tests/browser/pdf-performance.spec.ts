@@ -32,74 +32,65 @@ test('scroll during first-page URL normalization does not reload the session', a
   await expect(page).toHaveURL(/\?page=2$/);
   await page.goBack();
   await expect(page).toHaveURL(/\?page=1$/);
-  await expect(page.getByLabel('PDF 第 1 页')).toBeInViewport();
+  await expect(page.locator('.pdfViewer .page[data-page-number="1"]')).toBeInViewport();
   expect(sessions).toBe(1);
 });
 
-test('scrolling a long mixed-size document reuses cached page positions', async ({ page }) => {
+test('all three landscape pages visible at once on a phone are painted without scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const pdf = makePdf(Array.from({ length: 3 }, () => ({ width: 1280, height: 720 })));
+  await installReadingRoutes(page, { kind: 'pdf', pdf });
+  await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
+  const reader = page.getByRole('region', { name: 'PDF 连续阅读' });
+  for (const number of [1, 2, 3]) {
+    const sheet = reader.locator(`.page[data-page-number="${number}"]`);
+    await expect(sheet.locator('canvas')).toBeInViewport({ ratio: 0.95 });
+    await expect(sheet.getByText(`PDF PAGE ${number}`, { exact: true })).toBeVisible();
+  }
+  expect(await reader.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+});
+
+test('long PDFs avoid repeated full layout scans during loading and navigation', async ({ page }) => {
   await page.addInitScript(() => {
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop');
-    const getter = descriptor?.get;
-    if (!getter) return;
     const state = { reads: 0 };
     Object.defineProperty(window, '__feedOffsetReads', { value: state });
-    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
-      ...descriptor,
-      get() {
-        state.reads += 1;
-        return getter.call(this);
-      },
-    });
-    const workerPostMessage = Worker.prototype.postMessage as (
-      this: Worker,
-      message: unknown,
-      options?: StructuredSerializeOptions | Transferable[],
-    ) => void;
-    Worker.prototype.postMessage = function(
-      this: Worker,
-      message: unknown,
-      options?: StructuredSerializeOptions | Transferable[],
-    ) {
-      const send = () => workerPostMessage.call(this, message, options);
-      const workerMessage = message as { action?: string; data?: { pageIndex?: number } };
-      if (workerMessage?.action === 'GetPage' && (workerMessage.data?.pageIndex ?? 0) >= 3) {
-        window.setTimeout(send, 10);
-        return;
-      }
-      send();
-    };
+    for (const key of ['offsetTop', 'offsetLeft', 'offsetWidth', 'offsetHeight']) {
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, key)!;
+      Object.defineProperty(HTMLElement.prototype, key, {
+        ...descriptor,
+        get() {
+          if (this.matches('.pdfViewer .page')) state.reads++;
+          return descriptor.get!.call(this);
+        },
+      });
+    }
   });
+  const reads = () => page.evaluate(() => (
+    (window as Window & { __feedOffsetReads?: { reads: number } }).__feedOffsetReads!.reads
+  ));
   await installReadingRoutes(page, { kind: 'pdf', pdf: mixedLongPdf() });
-
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
   await expect(page.getByText('PERFORMANCE PAGE 1', { exact: true })).toBeInViewport({ ratio: 0.2 });
-  expect(await page.locator('[data-feed-page-state="pending"]').count()).toBeGreaterThan(0);
   const reader = page.getByRole('region', { name: 'PDF 连续阅读' });
   await reader.evaluate(element => { element.scrollTop = 240; });
-  const readingScrollTop = await reader.evaluate(element => element.scrollTop);
-  const lastPage = page.getByLabel('PDF 第 120 页');
-  await expect(page.locator('[data-feed-page-state="pending"]')).toHaveCount(0, { timeout: 15_000 });
+  const lastPage = page.locator('.pdfViewer .page[data-page-number="120"]');
   await expect.poll(async () => {
     const box = await lastPage.boundingBox();
     return box ? box.width / box.height : 0;
   }, { timeout: 15_000 }).toBeGreaterThan(1.2);
-  expect(await reader.evaluate(element => element.scrollTop)).toBeCloseTo(readingScrollTop, 0);
+  expect(await reader.evaluate(element => element.scrollTop)).toBeCloseTo(240, 0);
   await expect(page.getByText('1 / 120')).toBeVisible();
-
-  await page.evaluate(() => {
-    const state = (window as Window & { __feedOffsetReads?: { reads: number } }).__feedOffsetReads;
-    if (state) state.reads = 0;
-  });
+  const loadingReads = await reads();
+  expect(loadingReads).toBeGreaterThan(0);
+  expect(loadingReads).toBeLessThan(120 * 4);
   await page.getByRole('button', { name: '下一页' }).click();
+  await expect(page.getByText('PERFORMANCE PAGE 2', { exact: true })).toBeInViewport({ ratio: 0.2 });
   await expect(page.getByText('2 / 120')).toBeVisible();
-  const offsetReads = await page.evaluate(() => (
-    (window as Window & { __feedOffsetReads?: { reads: number } }).__feedOffsetReads?.reads ?? 0
-  ));
-  expect(offsetReads).toBeLessThan(120);
-  expect(await page.evaluate(() => document.querySelectorAll('canvas').length)).toBeLessThanOrEqual(8);
+  expect((await reads()) - loadingReads).toBeLessThan(120);
+  expect(await page.locator('canvas').count()).toBeLessThanOrEqual(8);
 });
 
-test('compact zoom controls restore 100 percent and support keyboard navigation', async ({ page }) => {
+test('compact zoom controls restore fit-to-width and support keyboard navigation', async ({ page }) => {
   await installReadingRoutes(page, { kind: 'pdf', pdf: makePdf(3) });
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
   await expect(page.getByText('PDF PAGE 1', { exact: true })).toBeInViewport({ ratio: 0.2 });
@@ -107,10 +98,11 @@ test('compact zoom controls restore 100 percent and support keyboard navigation'
   const zoomIn = page.getByRole('button', { name: '放大' });
   const zoomOut = page.getByRole('button', { name: '缩小' });
   const reset = page.getByRole('button', { name: /还原缩放/ });
+  const fit = await reset.innerText();
   await zoomIn.click();
-  await expect(reset).toHaveText('120%');
+  await expect.poll(async () => parseInt(await reset.innerText())).toBeGreaterThan(parseInt(fit));
   await reset.click();
-  await expect(reset).toHaveText('100%');
+  await expect(reset).toHaveText(fit);
 
   await zoomIn.focus();
   await page.keyboard.press('ArrowLeft');

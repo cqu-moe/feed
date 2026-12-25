@@ -1,42 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input, Label,
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@cqu-moe/ui';
 import { CalendarDays, ChevronDown, ChevronRight, ListFilter, X } from 'lucide-react';
-import type { Source } from './api';
+import type { CatalogSite, CatalogSource, SourceCatalog } from './source-catalog';
 
 export type Filters = { site: string; sources: string[]; from: string; to: string };
 export const emptyFilters: Filters = { site: '', sources: [], from: '', to: '' };
-type Site = { id: string; name: string; items: Source[] };
 
-function groupSources(sources: Source[]) {
-  const groups = new Map<string, Site>();
-  for (const item of sources) {
-    const site = groups.get(item.siteId) ?? {
-      id: item.siteId,
-      name: item.siteName || (URL.canParse(item.url) ? new URL(item.url).hostname : '未命名站点'),
-      items: [],
-    };
-    site.items.push(item);
-    groups.set(site.id, site);
-  }
-  return [...groups.values()];
-}
-
-function columnName(source: Source, site: Site) {
-  const prefix = site.name + ' · ';
-  return source.name.startsWith(prefix) ? source.name.slice(prefix.length) : source.name;
-}
-
-function selectedIds(filters: Filters, sites: Site[]) {
+function selectedIds(filters: Filters, sites: CatalogSite[]) {
   if (filters.sources.length) return filters.sources;
-  return sites.find(site => site.id === filters.site)?.items.map(item => item.id) ?? [];
+  return sites.find(site => site.id === filters.site)?.items.map(item => item.source.id) ?? [];
 }
 
-function selection(ids: string[], sites: Site[]): Pick<Filters, 'site' | 'sources'> {
+function selection(ids: string[], sites: CatalogSite[]): Pick<Filters, 'site' | 'sources'> {
   if (!ids.length) return { site: '', sources: [] };
-  const group = sites.find(site => ids.every(id => site.items.some(item => item.id === id)));
+  const group = sites.find(site => ids.every(id => site.items.some(item => item.source.id === id)));
   if (group && group.items.length === ids.length) return { site: group.id, sources: [] };
   return { site: group?.id ?? '', sources: ids };
 }
@@ -62,26 +42,26 @@ function matchingPreset(filters: Filters) {
 }
 
 function SourceTree({ sites, selected, onChange }: {
-  sites: Site[];
+  sites: CatalogSite[];
   selected: string[];
   onChange: (ids: string[]) => void;
 }) {
   const [term, setTerm] = useState('');
   const [expanded, setExpanded] = useState(() => new Set(sites
-    .filter(site => sites.length === 1 || site.items.some(item => selected.includes(item.id)))
+    .filter(site => sites.length === 1 || site.items.some(item => selected.includes(item.source.id)))
     .map(site => site.id)));
   const query = term.trim().toLowerCase();
   const visible = sites.flatMap(site => {
     const matches = site.name.toLowerCase().includes(query)
-      ? site.items : site.items.filter(item => item.name.toLowerCase().includes(query));
+      ? site.items : site.items.filter(item => item.name.toLowerCase().includes(query) || item.source.name.toLowerCase().includes(query));
     return matches.length ? [{ site, matches }] : [];
   });
   const checked = new Set(selected);
-  function toggle(items: Source[], add: boolean) {
+  function toggle(items: CatalogSource[], add: boolean) {
     const next = new Set(checked);
     for (const item of items) {
-      if (add) next.add(item.id);
-      else next.delete(item.id);
+      if (add) next.add(item.source.id);
+      else next.delete(item.source.id);
     }
     onChange([...next]);
   }
@@ -96,7 +76,7 @@ function SourceTree({ sites, selected, onChange }: {
           {query ? '没有匹配的站点或栏目' : '暂无可选来源'}
         </p>}
         {visible.map(({ site, matches }) => {
-          const count = matches.filter(item => checked.has(item.id)).length;
+          const count = matches.filter(item => checked.has(item.source.id)).length;
           const open = Boolean(query) || expanded.has(site.id);
           const single = site.items.length === 1 && site.name === site.items[0].name;
           const parentId = `site-${site.id}`;
@@ -122,10 +102,11 @@ function SourceTree({ sites, selected, onChange }: {
               </div>
               {!single && <div id={parentId + '-items'} hidden={!open}>
                 {open && matches.map(item =>
-                  <div key={item.id} className="notice-tree-item">
-                    <Checkbox id={`source-${item.id}`} checked={checked.has(item.id)}
+                  <div key={item.source.id} className="notice-tree-item">
+                    <Checkbox id={`source-${item.source.id}`} checked={checked.has(item.source.id)}
+                      aria-label={item.label}
                       onCheckedChange={value => toggle([item], value === true)} />
-                    <Label htmlFor={`source-${item.id}`}>{columnName(item, site)}</Label>
+                    <Label htmlFor={`source-${item.source.id}`}>{item.label}</Label>
                   </div>)}
               </div>}
             </fieldset>
@@ -139,13 +120,13 @@ function SourceTree({ sites, selected, onChange }: {
 type FilterTab = 'sources' | 'date';
 type FilterProps = {
   filters: Filters;
-  sources: Source[];
+  catalog: SourceCatalog;
   loading: boolean;
   onApply: (filters: Filters) => void;
 };
 
-export function NoticeFilters({ filters, sources, loading, onApply }: FilterProps) {
-  const sites = useMemo(() => groupSources(sources), [sources]);
+export function NoticeFilters({ filters, catalog, loading, onApply }: FilterProps) {
+  const sites = catalog.sites;
   const [tab, setTab] = useState<FilterTab | null>(null);
   const [draft, setDraft] = useState(filters);
   const [error, setError] = useState('');
@@ -156,10 +137,9 @@ export function NoticeFilters({ filters, sources, loading, onApply }: FilterProp
   }, [error, tab]);
   const selected = selectedIds(draft, sites);
   const current = selectedIds(filters, sites);
-  const single = sources.find(s => s.id === current[0]);
   const site = sites.find(group => group.id === filters.site);
   const summary = filters.sources.length === 0 ? site?.name || (filters.site ? '已选站点' : '全部来源')
-    : current.length === 1 ? single?.name || '已选栏目' : `已选 ${current.length} 个栏目`;
+    : current.length === 1 ? catalog.getFilterLabel(current[0]) : `已选 ${current.length} 个栏目`;
   const range = rangeLabel(filters);
   const presetDays = range && matchingPreset(filters);
   const rangeSummary = presetDays ? (presetDays === 1 ? '今天' : `近 ${presetDays} 天`) : range;
@@ -247,22 +227,23 @@ export function NoticeFilters({ filters, sources, loading, onApply }: FilterProp
   );
 }
 
-export function FilterTags({ filters, sources, onApply }: Omit<FilterProps, 'loading'>) {
+export function FilterTags({ filters, catalog, onApply }: Omit<FilterProps, 'loading'>) {
+  const sites = catalog.sites;
   const range = rangeLabel(filters);
   const showDate = range && !matchingPreset(filters);
   if (filters.sources.length < 2 && !showDate) return null;
-  const sites = groupSources(sources);
   const ids = filters.sources;
+  const selected = new Set(ids);
   const tags = ids.length < 2 ? [] : sites.flatMap(site => {
-    const chosen = site.items.filter(s => ids.includes(s.id));
+    const chosen = site.items.filter(item => selected.has(item.source.id));
     if (chosen.length === site.items.length) return [{ name: site.name, items: chosen }];
-    return chosen.map(item => ({ name: item.name, items: [item] }));
+    return chosen.map(item => ({ name: catalog.getFilterLabel(item.source.id), items: [item] }));
   });
   return (
     <div className="notice-tags">
       {tags.slice(0, 3).map(({ name, items }) => <Button type="button" variant="secondary" size="sm"
-        key={items[0].id} aria-label={`移除${name}`}
-        onClick={() => onApply({ ...filters, ...selection(ids.filter(id => !items.some(s => s.id === id)), sites) })}>
+        key={items[0].source.id} aria-label={`移除${name}`}
+        onClick={() => onApply({ ...filters, ...selection(ids.filter(id => !items.some(item => item.source.id === id)), sites) })}>
         <span>{name}</span><X aria-hidden="true" />
       </Button>)}
       {tags.length > 3 && <span>另有 {tags.length - 3} 项</span>}

@@ -116,7 +116,7 @@ test('a same-page internal link does not leave page synchronization suppressed',
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf?page=1`);
   await expect(page.getByText('SELF LINK PAGE ONE', { exact: true })).toBeInViewport({ ratio: 0.2 });
   await page.waitForTimeout(100);
-  await page.getByLabel('PDF 第 1 页').getByRole('link').click();
+  await page.locator('.pdfViewer .page[data-page-number="1"]').getByRole('link').click();
   await expect(page.getByText('1 / 2')).toBeVisible();
   await expect(page).toHaveURL(/page=1$/);
 
@@ -143,7 +143,7 @@ test('a long mixed-size document renders a bounded page window and follows inter
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf?page=117`);
   await expect(page.getByText('117 / 120')).toBeVisible();
   await expect(page.getByText('LONG PAGE 117', { exact: true })).toBeInViewport({ ratio: 0.2 });
-  await expect(page.getByText('第 1 页')).not.toBeInViewport();
+  await expect(page.locator('.pdfViewer .page[data-page-number="1"]')).not.toBeInViewport();
 
   const canvasCount = await page.evaluate(() => document.querySelectorAll('canvas').length);
   expect(canvasCount).toBeGreaterThan(0);
@@ -157,17 +157,19 @@ test('a long mixed-size document renders a bounded page window and follows inter
   await expect(page.getByText('1 / 120')).toBeVisible();
   expect(await page.evaluate(() => document.querySelectorAll('canvas').length)).toBeLessThanOrEqual(8);
 
-  const portrait = await page.getByLabel('PDF 第 1 页').boundingBox();
-  const landscape = await page.getByLabel('PDF 第 2 页').boundingBox();
+  const portrait = await page.locator('.pdfViewer .page[data-page-number="1"]').boundingBox();
+  const landscape = await page.locator('.pdfViewer .page[data-page-number="2"]').boundingBox();
   expect(portrait).toBeTruthy();
   expect(landscape).toBeTruthy();
-  expect(landscape!.height / portrait!.height).toBeCloseTo(612 ** 2 / 792 ** 2, 2);
+  // PDF.js uses one scale for the document, preserving each sheet's aspect ratio.
+  expect(portrait!.height / portrait!.width).toBeCloseTo(792 / 612, 1);
+  expect(landscape!.width / landscape!.height).toBeCloseTo(792 / 612, 1);
 
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
   await expect(page.getByText('LONG PAGE 1', { exact: true })).toBeInViewport({ ratio: 0.2 });
-  await page.getByLabel('PDF 第 1 页').getByRole('link').click();
+  await page.locator('.pdfViewer .page[data-page-number="1"]').getByRole('link').click();
   await expect(page.getByText('120 / 120')).toBeVisible();
-  await expect(page.getByLabel('PDF 第 120 页')).toBeInViewport({ ratio: 0.2 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="120"]')).toBeInViewport({ ratio: 0.2 });
   await expect(page).toHaveURL(/page=120$/);
 });
 
@@ -182,7 +184,7 @@ test('zoom and window resizing keep the reading anchor inside the reader', async
   }
   await expect(page.getByText('1 / 2')).toBeVisible();
   const reader = page.getByRole('region', { name: 'PDF 连续阅读' });
-  const firstPage = page.getByLabel('PDF 第 1 页');
+  const firstPage = page.locator('.pdfViewer .page[data-page-number="1"]');
   async function readingPosition() {
     const readerBox = await reader.boundingBox();
     const pageBox = await firstPage.boundingBox();
@@ -198,10 +200,18 @@ test('zoom and window resizing keep the reading anchor inside the reader', async
   await expect(firstPage).toBeInViewport({ ratio: 0.2 });
   expect(Math.abs(await readingPosition() - beforeZoom)).toBeLessThan(0.04);
 
-  const beforeResize = await readingPosition();
+  // In manual zoom PDF.js keeps the scale and the visible top-left corner
+  // when the viewport changes. Resetting to fit-width should then reflow.
+  const beforeResize = await firstPage.boundingBox();
   await page.setViewportSize({ width: 900, height: 600 });
+  await expect(firstPage).toBeInViewport();
+  expect(await firstPage.boundingBox()).toEqual(beforeResize);
+  await page.getByRole('button', { name: /还原缩放/ }).click();
+  await expect.poll(async () => (await firstPage.boundingBox())!.width).toBeLessThanOrEqual(900);
   await expect(firstPage).toBeInViewport({ ratio: 0.2 });
-  expect(Math.abs(await readingPosition() - beforeResize)).toBeLessThan(0.04);
+  await page.setViewportSize({ width: 700, height: 600 });
+  await expect.poll(async () => (await firstPage.boundingBox())!.width).toBeLessThanOrEqual(700);
+  await expect(firstPage).toBeInViewport({ ratio: 0.2 });
   const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(pageOverflow).toBe(0);
 });
@@ -212,27 +222,27 @@ test('page deep links normalize safely, support browser history, refresh, and or
 
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf?page=999`);
   await expect(page.getByText('120 / 120')).toBeVisible();
-  await expect(page.getByLabel('PDF 第 120 页')).toBeInViewport({ ratio: 0.2 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="120"]')).toBeInViewport({ ratio: 0.2 });
   await expect(page).toHaveURL(/page=120$/);
 
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf?page=broken`);
   await expect(page.getByText('1 / 120')).toBeVisible();
-  await expect(page.getByLabel('PDF 第 1 页')).toBeInViewport({ ratio: 0.2 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="1"]')).toBeInViewport({ ratio: 0.2 });
 
   const historyLength = await page.evaluate(() => history.length);
   await page.getByRole('button', { name: '下一页' }).click();
   await expect(page.getByText('2 / 120')).toBeVisible();
-  await expect(page.getByLabel('PDF 第 2 页')).toBeInViewport({ ratio: 0.2 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="2"]')).toBeInViewport({ ratio: 0.2 });
   expect(await page.evaluate(() => history.length)).toBeGreaterThanOrEqual(historyLength);
 
   await page.goBack();
   await expect(page.getByText('1 / 120')).toBeVisible();
-  await expect(page.getByLabel('PDF 第 1 页')).toBeInViewport({ ratio: 0.2 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="1"]')).toBeInViewport({ ratio: 0.2 });
   await expect(page).toHaveURL(/page=1$/);
 
   await page.reload();
   await expect(page.getByText('1 / 120')).toBeVisible();
-  await expect(page.getByLabel('PDF 第 1 页')).toBeInViewport({ ratio: 0.2 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="1"]')).toBeInViewport({ ratio: 0.2 });
 
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('link', { name: '下载' }).click();
@@ -278,7 +288,7 @@ test('every existing PDF entry reuses continuous reader behavior', async ({ page
       await page.waitForTimeout(100);
       if (await reader.getByText('2 / 3').isVisible()) break;
     }
-    const visiblePageRatio = await reader.getByLabel('PDF 第 2 页').evaluate(element => {
+    const visiblePageRatio = await reader.locator('.pdfViewer .page[data-page-number="2"]').evaluate(element => {
       const box = element.getBoundingClientRect();
       const overlap = Math.min(box.bottom, window.innerHeight) - Math.max(box.top, 0);
       return Math.max(0, overlap) / box.height;
@@ -323,7 +333,7 @@ for (const width of [390, 1440]) {
       CanvasRenderingContext2D.prototype.fillRect = function (this: CanvasRenderingContext2D, ...args) {
         // Fail the real browser drawing boundary once, leaving PDF.js and its
         // document parsing, page metadata, and render promise handling intact.
-        if (this.canvas.isConnected && this.canvas.width > 100) {
+        if (this.canvas.width > 100 && this.canvas.height > 100) {
           CanvasRenderingContext2D.prototype.fillRect = fillRect;
           throw new Error('Browser canvas drawing temporarily unavailable');
         }
@@ -339,7 +349,7 @@ for (const width of [390, 1440]) {
 
     await page.getByRole('button', { name: '重试预览' }).click();
     await expect(page.getByText('PDF PAGE 1', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('PDF 第 1 页').locator('canvas')).toBeVisible();
+    await expect(page.locator('.pdfViewer .page[data-page-number="1"]').locator('canvas')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'PDF 页面暂时无法呈现' })).toHaveCount(0);
     await page.getByRole('button', { name: '下一页' }).click();
     await expect(page.getByText('2 / 3')).toBeVisible();
