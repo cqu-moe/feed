@@ -390,8 +390,6 @@ body {
 }
 
 .feed-reading-page {
-  max-width: 70rem;
-  margin-inline: auto;
   min-width: 0;
 }
 

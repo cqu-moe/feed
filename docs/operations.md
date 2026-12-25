@@ -472,7 +472,7 @@ node scripts/clean-reading.mjs --remote --apply
 
 正文 PDF 使用 unpdf 的 serverless PDF.js 在 Worker 内提取文字层，最大 12 MiB / 100 页，无额外转换服务调用。有文字层但被第三方转换器遗漏的历史文件，可执行 `node scripts/manage.mjs repair-text <article-id>`：在云端读取 R2，写入独立 `reading-v2.txt` 和派生 manifest，再更新 D1/FTS。没有文字层的正文扫描件自动进入独立 PdfOcrWorkflow；失败、超限、预算不足时保留原件和原正文。详见 [OCR 实现](pdf-ocr-design.md)。
 
-PDF.js 阅读页为 `/reader/{articleId}/{filename}`，仍先验证 Feed 会话，再从受保护文件路由读取 R2。React-PDF/PDF.js 版本严格配对；构建脚本 `copy-pdf-assets.mjs` 复制 CMaps、字体、WASM 和许可证到静态资源，不依赖 CDN。阅读器单独懒加载；只有该页面的 CSP 允许同源 frame-ancestors 和 wasm-unsafe-eval，脚本字符串 eval 仍禁用。
+PDF 阅读页使用 `/reader/{articleId}/revisions/{revisionId}/{filename}`，旧存档仍支持 `/reader/{articleId}/{filename}`。阅读页先验证 Feed 会话，受保护文件路由在读取 R2 前实时检查权限。正文和附件预览共用 PDF.js 官方 `PDFViewer`，查看器与 Worker 来自同一个 `pdfjs-dist` 包。`scripts/copy-pdf-assets.mjs` 将 CMaps、标准字体、WASM、ICC 色彩配置、图标和许可证复制到本地静态资源。阅读器按需加载，其页面 CSP 允许同源嵌入和 `wasm-unsafe-eval`，仍禁止脚本字符串求值。
 
 ## 12. 文档 OCR 运维
 

@@ -2,10 +2,21 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {searchFixture,seedSources,notice,site} from './helpers/bailian-fixture.mjs';
 import {buildSearchTags} from '../worker/bailian-filters.mjs';
+import {mergeRankedHits} from '../worker/bailian-search.mjs';
 import {relatedCandidateLimit} from '../worker/article-read-queries.mjs';
 
+test('all batches share one ranked candidate window and keep the first fragment per file',()=>{
+  const batch=prefix=>Array.from({length:100},(_,i)=>({fileId:prefix+i,content:prefix+i}));
+  const left=batch('a'),right=batch('b');
+  right[0].fileId=left[0].fileId;
+  const hits=mergeRankedHits([left,right]);
+  assert.equal(hits.size,100);
+  assert.deepEqual([...hits.values()].slice(0,5),[left[0],left[1],right[1],left[2],right[2]]);
+  assert.equal([...hits.values()].at(-1),left[50]);
+});
+
 test('adding a 32nd site cannot push an eligible notice out of the remote candidate window',async t=>{
-  const day='2026-12-01',requests=[];
+  const day='2026-12-01',requests=[],starts=[];
   const sources=Array.from({length:33},(_,i)=>({
     siteId:String(100+i).padStart(24,'0'),sourceId:'src'+i,
   }));
@@ -14,6 +25,7 @@ test('adding a 32nd site cannot push an eligible notice out of the remote candid
   const f=await searchFixture(t,`import {apiRoute} from './worker/api.mjs';
     export default {fetch(req,env){return apiRoute(req,env)}};`,{outbound:async req=>{
     assert.ok(req.url.endsWith('/knowledge/search'));
+    starts.push(performance.now());
     const groups=(await req.json()).kb_search_configs[0].search_filters;
     requests.push(groups);
     const matches=ranked.filter(row=>groups.every(group=>group.tags.some(tag=>row.tags.includes(tag))));
@@ -57,7 +69,9 @@ test('adding a 32nd site cannot push an eligible notice out of the remote candid
   assert.equal(requests.length,1);
   params.append('source',sources[31].sourceId);
   assert.deepEqual(await ids(),[first,last,second,shared],'merge by local rank and deduplicate shared notices');
-  assert.deepEqual(requests.slice(1).map(groups=>groups[0].tags.length).sort((a,b)=>a-b),[1,31]);
+  assert.deepEqual(requests.slice(1).map(groups=>groups[0].tags.length),[31,1]);
+  // Measured at the local HTTP boundary, allowing for transport jitter.
+  assert.ok(starts[2]-starts[1]>=900,'the same user search must pace requests for the 1 QPS tier');
   for(const groups of requests)assert.deepEqual(groups[1].tags,requests[0][1].tags);
   failLastBatch=true;
   assert.equal((await query()).status,503,'a failed batch must not silently return a partial page');

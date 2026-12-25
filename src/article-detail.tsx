@@ -131,7 +131,7 @@ function attachmentFormat(attachment: Attachment): string {
   return extension?.toUpperCase() ?? attachment.contentType ?? '未知格式';
 }
 
-function accessibleBodyPdf(attachment: Attachment): attachment is ReadablePdfAttachment {
+function isReadablePdf(attachment: Attachment): attachment is ReadablePdfAttachment {
   const saved = new Set(['complete', 'downloaded', 'success']);
   return saved.has(attachment.status.toLowerCase()) && Boolean(attachment.url) && isPdf(attachment);
 }
@@ -171,7 +171,7 @@ function readingDocument(
 } {
   const bodyPdfs = data.attachments.filter(attachment => attachment.role === 'body-pdf');
   const ordinaryAttachments = data.attachments.filter(attachment => attachment.role !== 'body-pdf');
-  const accessibleBodyPdfs = bodyPdfs.filter(accessibleBodyPdf);
+  const accessibleBodyPdfs = bodyPdfs.filter(isReadablePdf);
   const selectedBodyPdf = accessibleBodyPdfs.find(attachment => attachment.id === selectedBodyPdfId)
     ?? accessibleBodyPdfs[0];
   const paragraphs = data.article.ocr?.pages.length || data.article.readingTables.length
@@ -241,7 +241,7 @@ export function ArticleDetailPage() {
           if (modeDocumentKey.current !== key) {
             modeDocumentKey.current = key;
             setSelectedBodyPdfId(undefined);
-            const hasOriginal = result.data.attachments.some(file => file.role === 'body-pdf' && accessibleBodyPdf(file));
+            const hasOriginal = result.data.attachments.some(file => file.role === 'body-pdf' && isReadablePdf(file));
             setReadingMode(hasOriginal ? 'original' : 'text');
           }
         }
@@ -473,7 +473,7 @@ export function ArticleDetailPage() {
             </Button>
           )}
           {currentDocument.bodyPdfs.map((attachment, bodyPdfIndex) => {
-            const available = accessibleBodyPdf(attachment);
+            const available = isReadablePdf(attachment);
             const selected = readingMode === 'original' && selectedBodyPdf?.id === attachment.id;
             const compactLabel = currentDocument.bodyPdfs.length === 1
               ? '原件 PDF'
@@ -521,7 +521,7 @@ export function ArticleDetailPage() {
       )}
 
       {canReadRevision && readingMode === 'original' && selectedBodyPdf ? (
-        <BodyPdfView
+        <PdfPreview
           articleId={article.id}
           revisionId={revision?.id}
           attachment={selectedBodyPdf}
@@ -831,7 +831,7 @@ const ArticleBody = memo(function ArticleBody({
   );
 });
 
-function BodyPdfView({
+function PdfPreview({
   articleId,
   revisionId,
   attachment,
@@ -842,7 +842,7 @@ function BodyPdfView({
 }) {
   return (
     <iframe
-      className="feed-pdf-frame feed-body-pdf-frame"
+      className={attachment.role === 'body-pdf' ? 'feed-pdf-frame feed-body-pdf-frame' : 'feed-pdf-frame'}
       src={pdfReaderUrl(articleId, attachment, revisionId) ?? attachment.url}
       title={`${attachment.name} PDF 预览`}
     >
@@ -898,6 +898,7 @@ function AttachmentRow({
 }) {
   const [preview, setPreview] = useState(false);
   const format = attachmentFormat(attachment);
+  const pdf = isReadablePdf(attachment) ? attachment : null;
   return (
     <li className="feed-attachment-row">
       <FileText className="feed-attachment-icon" aria-hidden="true" />
@@ -913,23 +914,14 @@ function AttachmentRow({
           {format} · {attachment.downloadUrl ? formatBytes(attachment.bytes) : '暂时缺失'}
         </p>
       </div>
-      {accessibleBodyPdf(attachment) && (
+      {pdf && (
         <Button variant="outline" size="sm" type="button" aria-expanded={preview}
           aria-label={`${preview ? '收起预览' : '预览'} ${attachment.name}`} onClick={() => setPreview(!preview)}>
           {preview ? '收起预览' : '预览'}
         </Button>
       )}
-      {preview && accessibleBodyPdf(attachment) && (
-        <iframe
-          className="feed-pdf-frame"
-          src={pdfReaderUrl(articleId, attachment, revisionId) ?? attachment.url}
-          title={`${attachment.name} PDF 预览`}
-        >
-          <p>
-            当前浏览器不支持内嵌 PDF。请
-            <a href={attachment.url}>直接打开 PDF</a>。
-          </p>
-        </iframe>
+      {preview && pdf && (
+        <PdfPreview articleId={articleId} revisionId={revisionId} attachment={pdf} />
       )}
     </li>
   );
