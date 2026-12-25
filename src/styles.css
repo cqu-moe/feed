@@ -182,13 +182,6 @@ body {
   box-shadow: var(--shadow-popover);
 }
 
-.feed-initial-loading {
-  margin: var(--space-5);
-  text-align: center;
-  color: var(--muted-foreground);
-  font-size: var(--text-sm);
-}
-
 .feed-card {
   padding: var(--space-5);
   border: 1px solid var(--border);

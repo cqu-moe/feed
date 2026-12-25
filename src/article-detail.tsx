@@ -287,7 +287,7 @@ export function ArticleDetailPage() {
   if (state.kind === 'forbidden') return <AccessDeniedState title="这篇通知暂时无法访问" />;
   if (state.kind === 'unauthorized') return <LoginRequiredState />;
   if (state.kind === 'loading' || (state.kind === 'success' && state.data.article.id !== id)) {
-    return <p role="status" className="feed-reading-empty">正在加载通知</p>;
+    return <PageState state="loading" title="正在加载通知" description="正在读取正文和附件。" />;
   }
   if (state.kind === 'error') {
     return (

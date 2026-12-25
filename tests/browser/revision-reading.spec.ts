@@ -261,7 +261,9 @@ test('changing articles does not display the previous article while the new deta
   await page.goto(`/articles/${nextArticleId}`);
   await expect(page.getByRole('heading', { level: 1, name: currentDetail.article.title })).toHaveCount(0);
   await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toHaveCount(0);
-  await expect(page.getByText('正在加载通知')).toBeVisible();
+  const loading = page.getByRole('status').filter({ hasText: '正在加载通知' });
+  await expect(loading.getByRole('heading', { name: '正在加载通知', level: 2 })).toBeVisible();
+  await expect(loading).toContainText('正在读取正文和附件。');
   await expect(page.getByRole('heading', { level: 1, name: nextDetail.article.title })).toBeVisible({
     timeout: 10000,
   });

@@ -252,7 +252,7 @@ function NotFound() {
 }
 
 function LoadingFeed() {
-  return <p className="feed-initial-loading" role="status">正在加载…</p>;
+  return <PageState state="loading" title="正在打开 CQU Feed" description="正在确认登录状态。" />;
 }
 
 const router = createBrowserRouter([

@@ -5,7 +5,7 @@ import {buildSearchTags} from '../worker/bailian-filters.mjs';
 import {mergeRankedHits} from '../worker/bailian-search.mjs';
 import {relatedCandidateLimit} from '../worker/article-read-queries.mjs';
 
-test('all batches share one ranked candidate window and keep the first fragment per file',()=>{
+test('all batches share one ranked candidate window and keep the first nonblank fragment per file',()=>{
   const batch=prefix=>Array.from({length:100},(_,i)=>({fileId:prefix+i,content:prefix+i}));
   const left=batch('a'),right=batch('b');
   right[0].fileId=left[0].fileId;
@@ -13,6 +13,14 @@ test('all batches share one ranked candidate window and keep the first fragment 
   assert.equal(hits.size,100);
   assert.deepEqual([...hits.values()].slice(0,5),[left[0],left[1],right[1],left[2],right[2]]);
   assert.equal([...hits.values()].at(-1),left[50]);
+});
+
+test('blank fragments do not reserve a file or a rank in the candidate window',()=>{
+  const blank={fileId:'a',content:' \n\t'};
+  const first={fileId:'b',content:'第一条有效通知'};
+  const later={fileId:'a',content:'补考报名通知'};
+  const hits=mergeRankedHits([[blank,later],[first,{fileId:'c',content:''}]]);
+  assert.deepEqual([...hits.values()],[first,later]);
 });
 
 test('adding a 32nd site cannot push an eligible notice out of the remote candidate window',async t=>{
@@ -31,6 +39,7 @@ test('adding a 32nd site cannot push an eligible notice out of the remote candid
     const matches=ranked.filter(row=>groups.every(group=>group.tags.some(tag=>row.tags.includes(tag))));
     if(failLastBatch&&matches.some(row=>row.id===last))return new Response(null,{status:503});
     const nodes=matches.slice(0,relatedCandidateLimit).map(row=>({metadata:{doc_id:row.id,content:'补考通知'}}));
+    if(nodes.length)nodes.unshift({metadata:{doc_id:nodes[0].metadata.doc_id,content:'  '}});
     return Response.json({success:true,status:'SUCCESS',data:{nodes}});
   }});
   const db=f.db;

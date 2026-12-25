@@ -49,7 +49,7 @@ export function mergeRankedHits(batches){
   for(let rank=0;rank<ranks;rank++){
     for(const batch of batches){
       const hit=batch[rank];
-      if(!hit||hits.has(hit.fileId))continue;
+      if(!hit||hits.has(hit.fileId)||!hit.content.trim())continue;
       hits.set(hit.fileId,hit);
       if(hits.size===relatedCandidateLimit)return hits;
     }
@@ -90,7 +90,6 @@ export async function bailianSearch(env,query,filters,sources){
       const doc=byFile.get(hit.fileId),card=doc&&byArticle.get(doc.articleId);
       if(!card)continue;
       const content=clean(hit.content)||hit.content.trim();
-      if(!content)continue;
       const {quote,display}=excerpt(content,query);
       const match=await sourceLink(env,doc,content,quote);
       articles.push({...card,excerpt:display,match});
