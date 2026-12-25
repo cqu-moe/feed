@@ -3,7 +3,7 @@ import {readingTitleSql} from './reading.mjs';
 
 const publishedDay="NULLIF(COALESCE(r.published_at,observed.published_at,a.published_at),'unknown')";
 const storedTitle='COALESCE(m.title,observed.title,a.title)';
-const title=readingTitleSql(storedTitle,'a.title','COALESCE(r.observed_at,observed.observed_at)');
+const title=readingTitleSql(storedTitle,'a','COALESCE(r.observed_at,observed.observed_at)');
 export const articlePageSize=20;
 // Related cards are the ranked candidate pool that provider order is resolved against before
 // the response is cut to one page. Linked titles fill that page directly.
@@ -12,17 +12,20 @@ export const relatedCandidateLimit=100;
 function readingTitleClauses(query){
   const clauses=[],bindings=[];
   if(!query)return {clauses,bindings};
-  if([...query].length>=3){
-    clauses.push(`(EXISTS(SELECT 1 FROM article_read_search WHERE id=a.id AND article_read_search MATCH ?)
-      OR (${title}<>${storedTitle} AND ${title} LIKE ? ESCAPE '\\')
-      OR (m.article_id IS NULL AND observed.id IS NULL
-        AND EXISTS(SELECT 1 FROM article_search WHERE id=a.id AND article_search MATCH ?)))`);
-    const match='"'+query.replace(/"/g,'""')+'"';bindings.push(match,'%'+query.replace(/[\\%_]/g,'\\$&')+'%',match);
-  }else{
-    clauses.push(`(${title} LIKE ? ESCAPE '\\'
-      OR (CASE WHEN m.article_id IS NOT NULL THEN m.readable_text
-        WHEN observed.id IS NULL THEN a.body_text ELSE '' END LIKE ? ESCAPE '\\'))`);
-    const match='%'+query.replace(/[\\%_]/g,'\\$&')+'%';bindings.push(match,match);
+  const like='%'+query.replace(/[\\%_]/g,'\\$&')+'%';
+  const visibleMatch=`(${title} LIKE ? ESCAPE '\\'
+    OR (CASE WHEN m.article_id IS NOT NULL THEN m.readable_text
+      WHEN observed.id IS NULL THEN a.body_text ELSE '' END LIKE ? ESCAPE '\\'))`;
+  bindings.push(like,like);
+  if([...query].length<3)clauses.push(visibleMatch);
+  else{
+    // The FTS row still has the archived heading. For corrected titles search
+    // the displayed fields instead, so the old footer cannot match on its own.
+    clauses.push(`(CASE WHEN ${title}<>${storedTitle} THEN ${visibleMatch}
+      ELSE EXISTS(SELECT 1 FROM article_read_search WHERE id=a.id AND article_read_search MATCH ?)
+        OR (m.article_id IS NULL AND observed.id IS NULL
+          AND EXISTS(SELECT 1 FROM article_search WHERE id=a.id AND article_search MATCH ?)) END)`);
+    const match='"'+query.replace(/"/g,'""')+'"';bindings.push(match,match);
   }
   return {clauses,bindings};
 }

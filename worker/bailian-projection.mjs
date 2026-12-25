@@ -8,7 +8,7 @@ const maxTextBytes=8*1024*1024;
 
 export async function loadSearchNotice(env,articleId){
   const article=await env.DB.prepare(`SELECT a.id,r.id AS revisionId,r.source_metadata_json AS sourceMetadata,
-      ${readingTitleSql('r.title','a.title','r.observed_at')} AS title,r.published_at AS publishedAt,
+      ${readingTitleSql('r.title','a','r.observed_at')} AS title,r.published_at AS publishedAt,
       m.ocr_result_hash AS ocrResultHash,m.ocr_model AS ocrModel,m.ocr_updated_at AS ocrUpdatedAt,
       s.id AS sourceId,s.site_id AS siteId
     FROM articles a JOIN article_revisions r ON r.id=a.latest_ready_revision_id AND r.state='ready'
