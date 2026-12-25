@@ -8,6 +8,34 @@ function mixedLongPdf() {
   })));
 }
 
+test('scroll during first-page URL normalization does not reload the session', async ({ page }) => {
+  await installReadingRoutes(page, { kind: 'pdf', pdf: makePdf(3) });
+  let sessions = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/session') sessions++;
+  });
+  await page.addInitScript(() => {
+    // Deliver the initial positioning scroll before React commits the new search params.
+    const replace = history.replaceState.bind(history);
+    history.replaceState = (...args) => {
+      replace(...args);
+      if (location.search === '?page=1') {
+        history.replaceState = replace;
+        document.querySelector('[aria-label="PDF 连续阅读"]')!.dispatchEvent(new Event('scroll'));
+      }
+    };
+  });
+  await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
+  await expect(page.getByText('PDF PAGE 1', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\?page=1$/);
+  await page.getByRole('button', { name: '下一页' }).click();
+  await expect(page).toHaveURL(/\?page=2$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\?page=1$/);
+  await expect(page.getByLabel('PDF 第 1 页')).toBeInViewport();
+  expect(sessions).toBe(1);
+});
+
 test('scrolling a long mixed-size document reuses cached page positions', async ({ page }) => {
   await page.addInitScript(() => {
     const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop');

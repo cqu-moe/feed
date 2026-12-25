@@ -94,8 +94,7 @@ export default function PdfReader() {
   const containerSize = useRef<ViewportSize>({ width: 0, height: 0 });
   const scrollFrame = useRef<number | null>(null);
   const anchor = useRef<ReadingAnchor | null>(null);
-  const programmaticUrlPage = useRef<number | null>(null);
-  const navigationPage = useRef<number | null>(null);
+  const scrollUrlPage = useRef<number | null>(null);
   const navigateToPage = useRef<(pageNumber: number) => void>(() => {});
   const documentVersion = useRef(0);
   const pdfDocument = useRef<PDFDocumentProxy | null>(null);
@@ -173,12 +172,14 @@ export default function PdfReader() {
   }
 
   function syncPageToUrl(targetPage: number, replace = true) {
-    if (params.get('page') === String(targetPage)) {
-      if (navigationPage.current === targetPage) navigationPage.current = null;
+    // A scroll frame can run after the router writes history but before React
+    // commits the new params. Replacing the same URL would reload the session.
+    const search = new URLSearchParams(window.location.search);
+    if (search.get('page') === String(targetPage)) {
+      if (!replace) scrollToPage(targetPage);
       return;
     }
-    programmaticUrlPage.current = targetPage;
-    const search = new URLSearchParams(params);
+    scrollUrlPage.current = replace ? targetPage : null;
     search.set('page', String(targetPage));
     setParams(search, { replace });
   }
@@ -207,7 +208,7 @@ export default function PdfReader() {
     if (!target) return;
     setPage(target);
     applyRenderWindow(firstVisible + 1, lastVisible + 1);
-    if (navigationPage.current !== target) syncPageToUrl(target);
+    syncPageToUrl(target);
   }
 
   function handleScroll() {
@@ -243,12 +244,9 @@ export default function PdfReader() {
 
   function goToPage(nextPage: number) {
     if (!pageCount) return;
-    const target = clampPage(nextPage, pageCount);
-    navigationPage.current = target;
-    setPage(target);
-    applyRenderWindow(target, target);
-    scrollToPage(target);
-    syncPageToUrl(target, false);
+    // Move the viewport when the router commits. An immediate Back can
+    // supersede this navigation before the next React render.
+    syncPageToUrl(clampPage(nextPage, pageCount), false);
   }
 
   function zoom(nextScale: number) {
@@ -397,8 +395,7 @@ export default function PdfReader() {
   useEffect(() => {
     documentVersion.current += 1;
     resetDocumentState();
-    programmaticUrlPage.current = null;
-    navigationPage.current = null;
+    scrollUrlPage.current = null;
     openOperation.current = { id: crypto.randomUUID(), attemptId: crypto.randomUUID(), startedAt: performance.now() };
     openCompleted.current = false;
   }, [articleId, revisionId, filename]);
@@ -443,27 +440,17 @@ export default function PdfReader() {
     }
   }, [pageLayout, pageCount, geometries]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!pageCount || !positionedInDom) return;
     const target = clampPage(requestedPage, pageCount);
-    if (programmaticUrlPage.current === target) {
-      programmaticUrlPage.current = null;
-      navigationPage.current = null;
-      return;
-    }
-    if (navigationPage.current === target) {
-      navigationPage.current = null;
+    if (scrollUrlPage.current === target) {
+      scrollUrlPage.current = null;
       return;
     }
     setPage(target);
     applyRenderWindow(target, target);
     scrollToPage(target);
-    if (params.get('page') !== String(target)) {
-      programmaticUrlPage.current = target;
-      const search = new URLSearchParams(params);
-      search.set('page', String(target));
-      setParams(search, { replace: true });
-    }
+    syncPageToUrl(target);
   }, [requestedPage, pageCount, positionedInDom]);
 
   useEffect(() => {
