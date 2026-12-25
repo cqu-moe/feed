@@ -66,3 +66,37 @@ test('a failed detail request can recover without treating the error as notice c
   await expect(page.getByRole('heading', { level: 1, name: detail.article.title })).toBeVisible();
   await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toBeVisible();
 });
+
+test('return link restores the selected row, filters, page and reading position', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { detail } = await installReadingRoutes(page);
+  const articles = Array.from({ length: 20 }, (_, index) => index === 12 ? detail.article : {
+    ...detail.article, id: String(index + 1).padStart(24, '0'), title: '教务处通知 ' + (index + 1),
+  });
+  await page.route('**/api/articles?*', route => route.fulfill({
+    json: { articles, total: 42, page: 2, pageSize: 20 },
+  }));
+  await page.goto('/?source=academic&from=2026-09-01&page=2');
+  const title = page.getByRole('link', { name: detail.article.title });
+  await expect(title).toBeVisible();
+  const listUrl = page.url();
+  const visibleRows = await page.locator('.notice-row').evaluateAll(rows =>
+    rows.filter(row => row.getBoundingClientRect().bottom <= innerHeight).length);
+  expect(visibleRows).toBeGreaterThanOrEqual(7);
+  const targetTop = await title.evaluate(link => {
+    link.scrollIntoView({ block: 'center' });
+    return link.getBoundingClientRect().top;
+  });
+  await title.click();
+  await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toBeVisible();
+  const content = await page.locator('.feed-reading-body').boundingBox();
+  expect(content!.y).toBeLessThan(350);
+  expect(content!.width).toBeGreaterThan(960);
+  const back = page.getByRole('link', { name: '返回通知列表' });
+  await expect(back).toHaveAttribute('href', '/?source=academic&from=2026-09-01&page=2');
+  await back.click();
+  await expect(page).toHaveURL(listUrl);
+  await expect(title).toBeFocused();
+  await expect(page.getByText('第 2 / 3 页')).toBeVisible();
+  await expect.poll(async () => Math.abs((await title.boundingBox())!.y - targetTop)).toBeLessThan(2);
+});

@@ -37,6 +37,7 @@ details[open] > .directory-row > .directory-chevron { transform: rotate(90deg); 
 }
 .directory-detail dl { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-8); }
 .directory-detail dd { margin: var(--space-1) 0 0; line-height: 1.65; }
+.directory-links { display: flex; flex-wrap: wrap; gap: 0 var(--space-5); }
 .directory-detail a { margin-top: var(--space-2); }
 .directory-detail [role=alert] { margin-bottom: var(--space-3); }
 @media (hover: hover) and (pointer: fine) {

@@ -100,7 +100,7 @@ const statusLabels = new Map([
   ['paused', '已暂停'],
   ['access_revoked', '缺少访问权益'],
   ['quota_exceeded', '超出当前额度'],
-  ['auth_unavailable', 'Auth 暂不可用'],
+  ['auth_unavailable', '统一账号服务暂不可用'],
   ['deleted', '已删除'],
 ] as const);
 
@@ -133,8 +133,8 @@ function listFromResult(
 
 function quotaLabel(data: SubscriptionList): string {
   const policy = data.policy;
-  if (policy.status !== 'available') return `${data.usage} 个 / Auth 暂不可用`;
-  if (!policy.access) return `${data.usage} 个 / 缺少 feed.access`;
+  if (policy.status !== 'available') return `${data.usage} 个 / 统一账号服务暂不可用`;
+  if (!policy.access) return `${data.usage} 个 / 未开通访问权限`;
   const limit = policy.subscriptionLimit;
   if (limit.kind === 'unlimited') return `${data.usage} 个 / 无限`;
   if (limit.kind === 'missing') return `${data.usage} 个 / 未配置（按 0 个执行）`;
@@ -1086,7 +1086,7 @@ export function SubscriptionsPage() {
               <AlertTitle>暂时不能新增订阅</AlertTitle>
               <AlertDescription>
                 {data.policy.status === 'auth_unavailable'
-                  ? 'Auth 暂不可用，不能确认创建额度。'
+                  ? '暂时无法查询订阅额度，请稍后重试。'
                   : data.sources.length === 0
                     ? '还没有可订阅的已验证栏目。'
                     : '当前 Auth 未授予可新增的订阅额度。'}

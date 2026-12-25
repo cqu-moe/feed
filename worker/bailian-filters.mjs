@@ -35,19 +35,55 @@ function dateTags(from,to){
   return tags;
 }
 
+// Membership tags are 22 characters each. Bailian allows 700 characters per OR group.
+// D1 always enforces the exact selection, including secondary memberships.
+const maxMemberTags=Math.floor(700/22);
+
+async function sourceRecallTags(selected,sources){
+  if(selected.length<=maxMemberTags)return Promise.all(selected.map(s=>memberTag('c',s.id)));
+
+  const siteSizes=new Map(),groups=new Map();
+  for(const {siteId} of sources)siteSizes.set(siteId,(siteSizes.get(siteId)??0)+1);
+  for(const {siteId,id} of selected){
+    const group=groups.get(siteId)??{siteId,ids:[],useSite:false};
+    group.ids.push(id);
+    groups.set(siteId,group);
+  }
+
+  // Coalesce complete sites first. If still over budget, broaden as few
+  // candidates as possible per tag saved, keeping the remaining columns exact.
+  const candidates=[...groups.values()].filter(g=>g.siteId&&g.ids.length>1);
+  const cost=g=>(siteSizes.get(g.siteId)-g.ids.length)/(g.ids.length-1);
+  let count=selected.length;
+  for(const group of candidates.sort((a,b)=>cost(a)-cost(b))){
+    if(count<=maxMemberTags&&cost(group)>0)break;
+    group.useSite=true;
+    count-=group.ids.length-1;
+  }
+  // Even one tag per site cannot fit. Leave this group to D1, preserving dates.
+  if(count>maxMemberTags)return [];
+  return Promise.all([...groups.values()].flatMap(group=>group.useSite
+    ?[memberTag('s',group.siteId)]:group.ids.map(id=>memberTag('c',id))));
+}
+
 export async function noticeFilters(params,sources){
-  const site=params.get('site')||'',source=params.get('source')||'';
+  const site=params.get('site')||'';
+  const sourceIds=[...new Set(params.getAll('source').filter(Boolean))];
   const from=params.get('from')||'',to=params.get('to')||'';
   if((from&&!validDay(from))||(to&&!validDay(to))||(from&&to&&from>to))return {error:'发布日期范围无效'};
-  const selected=source?sources.find(s=>s.id===source):null;
-  if(source&&!selected)return {error:'未知来源'};
-  if(site&&(!sources.some(s=>s.siteId===site)||(selected&&selected.siteId!==site)))return {error:'部门与栏目不匹配'};
-  const sourceIds=source?[source]:site?sources.filter(s=>s.siteId===site).map(s=>s.id):[];
+  const byId=new Map(sources.map(s=>[s.id,s]));
+  const selected=sourceIds.map(id=>byId.get(id));
+  if(selected.some(s=>!s))return {error:'未知来源'};
+  if(site&&(!sources.some(s=>s.siteId===site)||selected.some(s=>s.siteId!==site)))return {error:'部门与栏目不匹配'};
+  const ids=sourceIds.length?sourceIds:site?sources.filter(s=>s.siteId===site).map(s=>s.id):[];
   const tagGroups=[];
   if(site)tagGroups.push([await memberTag('s',site)]);
-  if(source)tagGroups.push([await memberTag('c',source)]);
+  if(selected.length){
+    const tags=await sourceRecallTags(selected,sources);
+    if(tags.length)tagGroups.push(tags);
+  }
   if(from||to)tagGroups.push(dateTags(from,to));
-  return {site,source,from,to,sourceIds,tagGroups};
+  return {site,source:sourceIds[0]||'',from,to,sourceIds:ids,tagGroups};
 }
 
 export function noticeWhere(filters,daySql,dynamic){

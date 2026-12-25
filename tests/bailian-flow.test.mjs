@@ -22,7 +22,8 @@ test('HTTP upload, file-level import and ranked Chinese searches round-trip thro
       const nodes=[{metadata:{doc_id:'obsolete',content:'过期内容'}}];
       for(const [id,f] of [...files].sort((a,b)=>Number(b[1].text.includes('380 元'))-Number(a[1].text.includes('380 元')))){
         const text=providerChunk&&f.text.includes('380 元')?providerChunk:f.text.split('\n').at(-1);
-        if(body.query==='无匹配')continue;
+        const boundary=f.text.includes('边界样例');
+        if(body.query==='无匹配'||boundary!==(body.query==='边界召回'))continue;
         nodes.push({metadata:{doc_id:id,content:text,doc_url:'https://provider.test/private'}});
         nodes.push({metadata:{doc_id:id,content:text}});
       }
@@ -34,17 +35,27 @@ test('HTTP upload, file-level import and ranked Chinese searches round-trip thro
     export default {async fetch(req,env){if(new URL(req.url).pathname==='/tick')return Response.json(await runBailianSync(env));return apiRoute(req,env);}};`,{outbound:remote});
   const a='a'.repeat(24),b='b'.repeat(24);
   await seedSources(f.db);
+  await f.db.batch(Array.from({length:31},(_,i)=>f.db.prepare("INSERT INTO sources(id,site_id,name,url) VALUES (?,?,?,?)")
+    .bind('extra-'+i,site,'边界栏目 '+i,'https://school.test/extra-'+i)));
   await notice(f.db,a,'补考申请','详见附件','2026-02-01');
   await notice(f.db,b,'缓考办法','另一篇通知规定了不同的申请条件','2026-02-02');
+  const excludedArticle='c'.repeat(24),memberArticle='d'.repeat(24);
+  for(const [id,title,day] of [[excludedArticle,'边界召回未选通知','2026-01-15'],[memberArticle,'边界召回多成员通知','2026-01-16']]){
+    await f.db.prepare(`INSERT INTO articles(id,source_id,url,title,published_at,discovered_at,status,body_text,excerpt)
+      VALUES (?,'extra-30',?,?,?,'2025-01-01','complete',?,'边界样例')`).bind(id,'https://school.test/'+id,title,day,'边界样例正文').run();
+  }
+  await f.db.prepare(`INSERT INTO article_sources(article_id,source_id,first_seen_at,last_seen_at,discovery_class,date_precision,source_timezone)
+    VALUES (?,'extra-0',0,0,'migrated','day','Asia/Shanghai')`).bind(memberArticle).run();
   const filename='attachment-1.pdf';
   await f.db.prepare("INSERT INTO attachments(id,article_id,name,original_url,filename,object_key,status,role) VALUES ('one',?,'补助表','https://school.test/p.pdf',?,'orig','complete','body-pdf')")
     .bind(a,filename).run();
   await f.db.prepare("UPDATE articles SET ocr_result_key='ocr' WHERE id=?").bind(a).run();
   await f.bucket.put('orig','%PDF-local');
   await f.bucket.put('ocr',JSON.stringify({htmlText:'详见附件',pages:[{page:1,filename,text:'缴费安排'},{page:2,filename,text:'每名学生补助 380 元'}]}));
-  for(let i=0;i<3;i++)assert.equal((await f.fetch('/tick')).status,200);
+  for(let i=0;i<6;i++)assert.equal((await f.fetch('/tick')).status,200);
   const query=async params=>{
-    const res=await f.fetch('/api/articles?'+new URLSearchParams(params));return {status:res.status,...await res.json()};
+    const query=params instanceof URLSearchParams?params:new URLSearchParams(params);
+    const res=await f.fetch('/api/articles?'+query);return {status:res.status,...await res.json()};
   };
   const browse=await query({source:'jwc'});assert.equal(browse.total,2);assert.equal(queries.length,0);
   const results=await query({q:'补考'});
@@ -58,6 +69,25 @@ test('HTTP upload, file-level import and ranked Chinese searches round-trip thro
   assert.equal(config.id,'index');assert.equal(config.search_filters.length,3);
   const written=await buildSearchTags([{siteId:site,sourceId:'jwc'}],'2026-02-01');
   assert.ok(config.search_filters.every(group=>group.tags.some(tag=>written.includes(tag))));
+  const multiParams=new URLSearchParams({q:'没考过可以怎么申请',site,from:'2026-02-01',to:'2026-02-02'});
+  for(const sourceId of ['jwc','second','jwc'])multiParams.append('source',sourceId);
+  const multi=await query(multiParams);
+  assert.deepEqual(multi.articles.map(row=>row.id),[a,b],'source tags are ORed while site and date groups remain ANDed');
+  const multiConfig=queries.at(-1).kb_search_configs[0];
+  assert.equal(multiConfig.search_filters.length,3);
+  const sourceTags=await Promise.all(['jwc','second'].map(async sourceId=>(await buildSearchTags([{sourceId}],null))[0]));
+  assert.deepEqual(multiConfig.search_filters[1].tags,sourceTags);
+  const selectedBoundarySources=['jwc','second',...Array.from({length:30},(_,i)=>'extra-'+i)];
+  const boundaryParams=new URLSearchParams({q:'边界召回'});
+  for(const sourceId of selectedBoundarySources)boundaryParams.append('source',sourceId);
+  const boundary=await query(boundaryParams);
+  assert.deepEqual(boundary.articles.map(row=>row.id),[memberArticle],'site recall is narrowed by D1 and additional memberships remain eligible');
+  assert.deepEqual(queries.at(-1).kb_search_configs[0].search_filters,[{tags:[(await buildSearchTags([{siteId:site}],null))[0]]}]);
+  const boundaryListParams=new URLSearchParams();
+  for(const sourceId of selectedBoundarySources)boundaryListParams.append('source',sourceId);
+  const boundaryList=await query(boundaryListParams);
+  assert.equal(boundaryList.total,3,'ordinary lists accept more than 31 sources without widening the selection');
+  assert.deepEqual(boundaryList.articles.map(row=>row.id).sort(),[a,b,memberArticle].sort());
   assert.equal((await query({q:'无匹配'})).total,0);
   const key=await f.db.prepare('SELECT evidence_key FROM bailian_files WHERE article_id=? AND filename=?').bind(a,filename).first('evidence_key');
   const pageText='申请须知'.repeat(36)+'缴费期限'+'办理流程'.repeat(54);
@@ -95,4 +125,12 @@ test('HTTP upload, file-level import and ranked Chinese searches round-trip thro
   assert.equal(order.status,400);assert.equal((await order.json()).error,'发布日期范围无效');
   const unknown=await f.fetch('/api/articles?'+new URLSearchParams({source:'missing'}));
   assert.equal(unknown.status,400);assert.equal((await unknown.json()).error,'未知来源');
+  await f.db.prepare("INSERT INTO sources(id,site_id,name,url) VALUES ('other','9527c4fa93c87021fea169ff','其他站点','https://other.test/')").run();
+  const crossParams=new URLSearchParams({page:'2'});
+  for(const sourceId of ['jwc','other','jwc'])crossParams.append('source',sourceId);
+  const cross=await query(crossParams);
+  assert.equal(cross.status,200);assert.equal(cross.total,28);assert.equal(cross.articles.length,8);
+  assert.equal(new Set(cross.articles.map(row=>row.id)).size,8);
+  const crossMismatch=await query('site='+site+'&source=jwc&source=other');
+  assert.equal(crossMismatch.status,400);assert.equal(crossMismatch.error,'部门与栏目不匹配');
 });

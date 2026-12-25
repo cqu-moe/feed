@@ -291,6 +291,8 @@ test('every existing PDF entry reuses continuous reader behavior', async ({ page
   const detailFrame = page.frameLocator('iframe[title="通知原件.pdf PDF 预览"]');
   const ordinaryFrame = page.frameLocator('iframe[title="普通PDF附件.pdf PDF 预览"]');
   await expect(detailFrame.getByText('PDF PAGE 1', { exact: true })).toBeVisible();
+  await expect(page.locator('iframe[title="普通PDF附件.pdf PDF 预览"]')).toHaveCount(0);
+  await page.getByRole('button', { name: '预览 普通PDF附件.pdf' }).click();
   await expect(ordinaryFrame.getByText('ORDINARY ATTACHMENT PAGE ONE', { exact: true })).toBeVisible();
   await readAcross(page.locator('iframe[title="通知原件.pdf PDF 预览"]'), detailFrame);
   await readAcross(
@@ -311,35 +313,38 @@ test('every existing PDF entry reuses continuous reader behavior', async ({ page
   await readAcross(page.getByRole('region', { name: 'PDF 连续阅读' }), page.locator('main'));
 });
 
-test('a canvas drawing failure offers the original download and recovers on retry', async ({ page }) => {
-  const pdf = makePdf(2);
-  await installReadingRoutes(page, { kind: 'pdf', pdf });
-  await page.addInitScript(() => {
-    const fillRect = CanvasRenderingContext2D.prototype.fillRect;
-    CanvasRenderingContext2D.prototype.fillRect = function (this: CanvasRenderingContext2D, ...args) {
-      // Fail the real browser drawing boundary once, leaving PDF.js and its
-      // document parsing, page metadata, and render promise handling intact.
-      if (this.canvas.isConnected && this.canvas.width > 100) {
-        CanvasRenderingContext2D.prototype.fillRect = fillRect;
-        throw new Error('Browser canvas drawing temporarily unavailable');
-      }
-      return fillRect.apply(this, args);
-    };
-  });
-  await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
-  await expect(page.getByRole('heading', { name: 'PDF 页面暂时无法呈现' })).toBeVisible();
-  const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('link', { name: '下载 PDF', exact: true }).click();
-  const download = await downloadPromise;
-  expect(await readFile((await download.path())!)).toEqual(pdf);
+for (const width of [390, 1440]) {
+  test(`a canvas drawing failure offers the original download and recovers on retry at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({width, height: 844});
+    const pdf = makePdf(3);
+    await installReadingRoutes(page, { kind: 'pdf', pdf });
+    await page.addInitScript(() => {
+      const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+      CanvasRenderingContext2D.prototype.fillRect = function (this: CanvasRenderingContext2D, ...args) {
+        // Fail the real browser drawing boundary once, leaving PDF.js and its
+        // document parsing, page metadata, and render promise handling intact.
+        if (this.canvas.isConnected && this.canvas.width > 100) {
+          CanvasRenderingContext2D.prototype.fillRect = fillRect;
+          throw new Error('Browser canvas drawing temporarily unavailable');
+        }
+        return fillRect.apply(this, args);
+      };
+    });
+    await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
+    await expect(page.getByRole('heading', { name: 'PDF 页面暂时无法呈现' })).toBeVisible();
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('link', { name: '下载 PDF', exact: true }).click();
+    const download = await downloadPromise;
+    expect(await readFile((await download.path())!)).toEqual(pdf);
 
-  await page.getByRole('button', { name: '重试预览' }).click();
-  await expect(page.getByText('PDF PAGE 1', { exact: true })).toBeVisible();
-  await expect(page.getByLabel('PDF 第 1 页').locator('canvas')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'PDF 页面暂时无法呈现' })).toHaveCount(0);
-  await page.getByRole('button', { name: '下一页' }).click();
-  await expect(page.getByText('2 / 2')).toBeVisible();
-});
+    await page.getByRole('button', { name: '重试预览' }).click();
+    await expect(page.getByText('PDF PAGE 1', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('PDF 第 1 页').locator('canvas')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'PDF 页面暂时无法呈现' })).toHaveCount(0);
+    await page.getByRole('button', { name: '下一页' }).click();
+    await expect(page.getByText('2 / 3')).toBeVisible();
+  });
+}
 
 test('a missing PDF can be retried after storage recovery', async ({ page }) => {
   const pdf = makePdf(2);

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Link, useOutletContext, useSearchParams } from 'react-router';
 import {
   Alert,
   AlertDescription,
@@ -9,11 +9,7 @@ import {
   Label,
   PageHeader,
   PageState,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
+  Skeleton,
 } from '@cqu-moe/ui';
 import { ChevronLeft, ChevronRight, Paperclip, Search, X } from 'lucide-react';
 import {
@@ -34,12 +30,22 @@ import {
   usePageTitle,
 } from './components';
 import { captureFeedEvent } from './telemetry';
+import { emptyFilters, NoticeFilters, FilterTags, type Filters } from './notice-filters';
 import './notices.css';
 
 type SourceState = ReadingRequestState<Source[]>;
 type ArticleListState = ReadingRequestState<ArticleList>;
 
-const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+function searchParams(query: string, filters: Filters, page = 1) {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set('q', query.trim());
+  if (filters.site) params.set('site', filters.site);
+  for (const id of filters.sources) params.append('source', id);
+  if (filters.from) params.set('from', filters.from);
+  if (filters.to) params.set('to', filters.to);
+  if (page > 1) params.set('page', String(page));
+  return params;
+}
 
 function noticeDate(article: ArticleListItem): { value: string | null; label: string } {
   if (article.publishedAt) {
@@ -54,31 +60,32 @@ function noticeDate(article: ArticleListItem): { value: string | null; label: st
   return { value: null, label: '时间未记录' };
 }
 
-function dateRangeLabel(from: string, to: string): string {
-  if (from && to) return `${from} 至 ${to}`;
-  if (from) return `${from} 起`;
-  return `${to} 前`;
+function noticeExcerpt(article: ArticleListItem) {
+  const excerpt = article.excerpt.trim().replace(/^[—–-]\s*\d+\s*[—–-]\s*/, '');
+  return excerpt.startsWith(article.title) ? excerpt.slice(article.title.length).trim() : excerpt;
 }
 
 export function ArticlesPage() {
   usePageTitle('重大通知存档');
   const [params, setParams] = useSearchParams();
   const committedQuery = params.get('q') ?? '';
-  const committedSite = params.get('site') ?? '';
-  const committedSource = params.get('source') ?? '';
-  const committedFrom = params.get('from') ?? '';
-  const committedTo = params.get('to') ?? '';
+  const filters: Filters = {
+    site: params.get('site') ?? '',
+    sources: [...new Set(params.getAll('source').filter(Boolean))],
+    from: params.get('from') ?? '',
+    to: params.get('to') ?? '',
+  };
   const committedPage = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
-  const [query, setQuery] = useState(committedQuery);
-  const [site, setSite] = useState(committedSite);
-  const [source, setSource] = useState(committedSource);
-  const [from, setFrom] = useState(committedFrom);
-  const [to, setTo] = useState(committedTo);
+  const search = searchParams(committedQuery, filters, committedPage).toString();
+  const input = useRef<HTMLInputElement>(null);
+  const position = useOutletContext<RefObject<{ search: string; id: string; top: number } | null>>();
+  const [updating, setUpdating] = useState(false);
   const [sourceState, setSourceState] = useState<SourceState>({ kind: 'loading' });
   const [listState, setListState] = useState<ArticleListState>({ kind: 'loading' });
   const [sourceReloadKey, setSourceReloadKey] = useState(0);
   const [listReloadKey, setListReloadKey] = useState(0);
   const searchOperation = useRef<{
+    search: string;
     id: string;
     attemptId: string;
     startedAt: number;
@@ -87,13 +94,24 @@ export function ArticlesPage() {
     page: number;
   } | null>(null);
 
-  useEffect(() => {
-    setQuery(committedQuery);
-    setSite(committedSite);
-    setSource(committedSource);
-    setFrom(committedFrom);
-    setTo(committedTo);
-  }, [committedQuery, committedSite, committedSource, committedFrom, committedTo]);
+  useLayoutEffect(() => {
+    if (input.current) input.current.value = committedQuery;
+  }, [committedQuery]);
+
+  useLayoutEffect(() => {
+    if (listState.kind !== 'success') return;
+    const saved = position.current;
+    position.current = null;
+    if (saved?.search === search) {
+      const link = document.getElementById('notice-' + saved.id);
+      if (link) {
+        link.focus({ preventScroll: true });
+        window.scrollBy(0, link.getBoundingClientRect().top - saved.top);
+        return;
+      }
+    }
+    window.scrollTo(0, 0);
+  }, [listState, position]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -106,20 +124,16 @@ export function ArticlesPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    setListState({ kind: 'loading' });
-    const search = new URLSearchParams();
-    if (committedQuery.trim()) search.set('q', committedQuery.trim());
-    if (committedSite) search.set('site', committedSite);
-    if (committedSource) search.set('source', committedSource);
-    if (committedFrom) search.set('from', committedFrom);
-    if (committedTo) search.set('to', committedTo);
-    if (committedPage > 1) search.set('page', String(committedPage));
-    const suffix = search.size > 0 ? `?${search.toString()}` : '';
+    if (searchOperation.current?.search !== search) searchOperation.current = null;
+    setUpdating(true);
+    setListState(current => current.kind === 'success' ? current : { kind: 'loading' });
+    const suffix = search ? '?' + search : '';
     requestJson(`/api/articles${suffix}`, parseArticleList, { signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) {
+        setUpdating(false);
         setListState(readingRequestState(result));
         const operation = searchOperation.current;
-        if (operation) {
+        if (operation?.search === search) {
           if (result.ok) {
             captureFeedEvent('feed_search_completed', {
               operation: 'search_filter',
@@ -157,57 +171,18 @@ export function ArticlesPage() {
       }
     });
     return () => controller.abort();
-  }, [committedQuery, committedSite, committedSource, committedFrom, committedTo, committedPage, listReloadKey]);
+  }, [search, listReloadKey]);
 
   const sources = sourceState.kind === 'success' ? sourceState.data : [];
-  const committedSiteSource = sources.find((item) => item.siteId === committedSite);
-  const committedSelectedSource = sources.find((item) => item.id === committedSource);
-  const draftSelectedSource = sources.find((item) => item.id === source);
-  const sourceBelongsToSite = draftSelectedSource?.siteId === site;
-  const visibleSources = sources.filter((item) => !site || item.siteId === site);
-
-  function canonicalSearch(
-    nextQuery: string,
-    nextSource: string,
-    nextSite: string,
-    nextFrom: string,
-    nextTo: string,
-    nextPage = 1,
-  ) {
-    const search = new URLSearchParams();
-    if (nextQuery.trim()) search.set('q', nextQuery.trim());
-    if (nextSite) search.set('site', nextSite);
-    if (nextSource) search.set('source', nextSource);
-    if (nextFrom) search.set('from', nextFrom);
-    if (nextTo) search.set('to', nextTo);
-    if (nextPage > 1) search.set('page', String(nextPage));
-    return search;
-  }
-
-  function browseOnSelection(nextSite: string, nextSource: string) {
-    if (query.trim() || committedQuery.trim() || from !== committedFrom || to !== committedTo) return;
-    const next = canonicalSearch('', nextSource, nextSite, committedFrom, committedTo);
-    if (next.toString() !== params.toString()) setParams(next, { replace: false });
-  }
-
-  function updatePage(nextPage: number) {
-    const search = canonicalSearch(
-      committedQuery,
-      committedSource,
-      committedSite,
-      committedFrom,
-      committedTo,
-      nextPage,
-    );
-    setParams(search, { replace: false });
+  function commit(query: string, next: Filters, page = 1) {
+    const params = searchParams(query, next, page);
+    if (input.current) input.current.value = query.trim();
+    if (search === params.toString()) return;
     searchOperation.current = {
-      id: crypto.randomUUID(),
-      attemptId: crypto.randomUUID(),
-      startedAt: performance.now(),
-      hasQuery: Boolean(committedQuery.trim()),
-      hasSourceFilter: Boolean(committedSource),
-      page: nextPage,
+      search: params.toString(), id: crypto.randomUUID(), attemptId: crypto.randomUUID(), startedAt: performance.now(),
+      hasQuery: Boolean(query.trim()), hasSourceFilter: Boolean(next.site || next.sources.length), page,
     };
+    setParams(params);
   }
 
   function retrySearch() {
@@ -218,28 +193,8 @@ export function ArticlesPage() {
   }
 
   function clearFilters() {
-    setQuery('');
-    setSite('');
-    setSource('');
-    setFrom('');
-    setTo('');
-    if (params.size > 0) setParams(new URLSearchParams(), { replace: false });
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    const nextFrom = from.match(ISO_DAY_PATTERN) ? from : '';
-    const nextTo = to.match(ISO_DAY_PATTERN) ? to : '';
-    if (from !== nextFrom) setFrom('');
-    if (to !== nextTo) setTo('');
-    const nextQuery = query.trim();
-    const nextSource = sourceBelongsToSite || !site ? source : '';
-    if (nextSource !== source) setSource(nextSource);
-    const nextSearch = canonicalSearch(nextQuery, nextSource, site, nextFrom, nextTo);
-    if (params.toString() === nextSearch.toString()) return;
-    searchOperation.current = { id: crypto.randomUUID(), attemptId: crypto.randomUUID(),
-      startedAt: performance.now(), hasQuery: Boolean(nextQuery), hasSourceFilter: Boolean(nextSource), page: 1 };
-    setParams(nextSearch, { replace: false });
+    if (input.current) input.current.value = '';
+    commit('', emptyFilters);
   }
 
   if (
@@ -254,127 +209,40 @@ export function ArticlesPage() {
     return <AccessDeniedState />;
   }
 
-  const hasFilters = Boolean(
-    committedQuery || committedSite || committedSource || committedFrom || committedTo,
-  );
+  const hasFilters = Boolean(committedQuery || filters.site || filters.sources.length || filters.from || filters.to);
   const relatedResults = listState.kind === 'success' && listState.data.searchKind === 'related';
+  const results = listState.kind === 'success' ? listState.data : null;
 
   return (
     <>
-      <PageHeader
-        title="重大通知存档"
-        description="集中浏览、搜索与回看已接入站点和栏目的校园通知。"
-      />
-
-      <form className="notice-tools" role="search" onSubmit={submit}>
-        <div className="notice-search">
-          <Label className="notice-sr-only" htmlFor="notice-query">
-            搜索通知
-          </Label>
-          <Search aria-hidden="true" />
-          <Input
-            id="notice-query"
-            name="q"
-            type="search"
-            placeholder="搜索通知标题或内容"
-            autoComplete="off"
-            spellCheck={false}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-            }}
-          />
-        </div>
-        <div className="notice-site">
-          <Label className="notice-sr-only" htmlFor="notice-site">
-            发布站点
-          </Label>
-          <Select
-            value={site || 'all'}
-            onValueChange={(value) => {
-              const nextSite = value === 'all' ? '' : value;
-              setSite(nextSite);
-              const nextSource = nextSite && draftSelectedSource?.siteId !== nextSite ? '' : source;
-              setSource(nextSource);
-              browseOnSelection(nextSite, nextSource);
-            }}
-          >
-            <SelectTrigger id="notice-site" className="notice-site-trigger" aria-label="按发布站点筛选">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">全部站点</SelectItem>
-              {[...new Map(sources.map((source) => [source.siteId, source])).values()].map((source) => (
-                <SelectItem key={source.siteId} value={source.siteId}>
-                  {source.siteName || source.siteId}
-                </SelectItem>
-              ))}
-              {!sources.some((item) => item.siteId === site) && site && (
-                <SelectItem value={site}>当前筛选站点</SelectItem>
-              )}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="notice-source">
-          <Label className="notice-sr-only" htmlFor="notice-source">
-            通知来源
-          </Label>
-          <Select
-            value={source || 'all'}
-            onValueChange={(value) => {
-              const nextSource = value === 'all' ? '' : value;
-              setSource(nextSource);
-              browseOnSelection(site, nextSource);
-            }}
-          >
-            <SelectTrigger id="notice-source" className="notice-source-trigger" aria-label="按来源筛选">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">全部来源</SelectItem>
-              {visibleSources.map((source) => (
-                <SelectItem key={source.id} value={source.id}>
-                  {source.name}
-                </SelectItem>
-              ))}
-              {!visibleSources.some((item) => item.id === source) && source && (
-                <SelectItem value={source}>当前筛选来源</SelectItem>
-              )}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="notice-date-range">
-          <Label className="notice-sr-only" htmlFor="notice-from">
-            发布开始日期
-          </Label>
-          <Input
-            id="notice-from"
-            name="from"
-            type="date"
-            value={from}
-            onChange={(event) => {
-              setFrom(event.target.value);
-            }}
-          />
-          <span aria-hidden="true">至</span>
-          <Label className="notice-sr-only" htmlFor="notice-to">
-            发布结束日期
-          </Label>
-          <Input
-            id="notice-to"
-            name="to"
-            type="date"
-            value={to}
-            onChange={(event) => {
-              setTo(event.target.value);
-            }}
-          />
-        </div>
-        <Button type="submit">
-          <Search aria-hidden="true" />
-          搜索
+      <div className="notice-heading">
+        <PageHeader title="重大通知存档" />
+        <span role="status">{updating && results ? '正在更新…' : results &&
+          (relatedResults ? `相关通知 ${results.total} 条` : `共 ${results.total} 条通知`)}</span>
+      </div>
+      <search className="notice-controls">
+        <form className="notice-tools" action="/" method="get" onSubmit={event => {
+          event.preventDefault();
+          commit(input.current?.value ?? '', filters);
+        }}>
+          <div className="notice-search">
+            <Label className="sr-only" htmlFor="notice-query">搜索通知</Label>
+            <Search aria-hidden="true" />
+            <Input ref={input} id="notice-query" name="q" type="search" enterKeyHint="search"
+              placeholder="搜索标题、正文或附件" autoComplete="off" autoCorrect="off"
+              spellCheck={false} defaultValue={committedQuery} />
+          </div>
+          <Button type="submit">搜索</Button>
+        </form>
+        <NoticeFilters filters={filters} sources={sources} loading={sourceState.kind === 'loading'}
+          onApply={next => commit(input.current?.value ?? committedQuery, next)} />
+      </search>
+      {hasFilters && <div className="notice-result-meta">
+        <FilterTags filters={filters} sources={sources} onApply={next => commit(committedQuery, next)} />
+        <Button type="button" size="sm" variant="ghost" onClick={clearFilters}>
+          <X aria-hidden="true" />清除筛选
         </Button>
-      </form>
+      </div>}
 
       {sourceState.kind === 'error' && (
         <Alert variant="destructive" className="notice-source-alert">
@@ -394,7 +262,11 @@ export function ArticlesPage() {
       )}
 
       {listState.kind === 'loading' && (
-        <PageState state="loading" title="正在加载通知" description="正在读取通知索引，请稍候。" />
+        <div role="status" className="notice-loading" aria-busy="true">
+          <span className="sr-only">正在加载通知</span>
+          {Array.from({ length: 6 }, (_, index) =>
+            <div key={index}><Skeleton /><Skeleton /></div>)}
+        </div>
       )}
       {listState.kind === 'error' && (
         <PageState
@@ -402,7 +274,7 @@ export function ArticlesPage() {
           title="暂时无法加载通知"
           description={`${listState.message}筛选条件已保留，你可以重试。`}
           action={<><RetryButton onClick={retrySearch} />{committedQuery &&
-            <Button variant="outline" onClick={() => setParams(canonicalSearch('', committedSource, committedSite, committedFrom, committedTo))}>按当前条件浏览</Button>}</>}
+            <Button variant="outline" onClick={() => commit('', filters)}>按当前条件浏览</Button>}</>}
         />
       )}
       {listState.kind === 'not-found' && (
@@ -419,111 +291,65 @@ export function ArticlesPage() {
           title={hasFilters ? '没有找到匹配通知' : '还没有采集到通知'}
           description={
             hasFilters
-                  ? '试试其他关键词，或调整筛选条件。'
+              ? '试试其他关键词，或调整筛选条件。'
               : '每日采集运行后，新通知会出现在这里。'
           }
-          action={hasFilters ? <Button variant="outline" onClick={clearFilters}>清除筛选</Button> : undefined}
+          action={committedPage > 1 ? <Button variant="outline" onClick={() => commit(committedQuery, filters)}>返回第一页</Button> : undefined}
         />
       )}
-      {listState.kind === 'success' && listState.data.articles.length > 0 && (
+      {results && results.articles.length > 0 && (
         <>
-          <div className="notice-result-meta" aria-live="polite">
-            <span aria-current="page">
-              {relatedResults
-                ? `相关通知 ${listState.data.total} 条`
-                : `共 ${listState.data.total} 条通知`}
-              {committedQuery ? ` · “${committedQuery}”` : ''}
-              {committedSiteSource ? ` · ${committedSiteSource.siteName || committedSiteSource.siteId}` : ''}
-              {committedSelectedSource ? ` · ${committedSelectedSource.name}` : ''}
-              {committedFrom || committedTo ? ` · ${dateRangeLabel(committedFrom, committedTo)}` : ''}
-            </span>
-            {hasFilters ? (
-              <Button type="button" variant="ghost" onClick={clearFilters}>
-                <X aria-hidden="true" />
-                清除筛选
-              </Button>
-            ) : (
-              <span>按发布时间排列</span>
-            )}
-          </div>
-
-          <div className="feed-article-list notice-list" data-feed-sensitive>
-            {listState.data.articles.map((article) => {
+          <div className="notice-list" data-feed-sensitive aria-busy={updating}>
+            {results.articles.map(article => {
               const date = noticeDate(article);
+              const excerpt = noticeExcerpt(article);
+              const [site, ...columns] = article.sourceName.split(' · ');
               return (
                 <article className="notice-row" key={article.id}>
                   <div className="notice-main">
-                    <p className="notice-kicker">
-                      <span>{article.sourceName}</span>
-                      {article.status === 'linked' && <span>公众号原文</span>}
-                      {date.value ? (
-                        <time dateTime={date.value}>{date.label}</time>
-                      ) : (
-                        <span>{date.label}</span>
-                      )}
-                    </p>
                     <h2>
-                      <Link className="notice-title" to={`/articles/${article.id}`}>
+                      <Link id={'notice-' + article.id} className="notice-title" to={`/articles/${article.id}`}
+                        state={{ listSearch: search }} onClick={event => {
+                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                          position.current = { search, id: article.id, top: event.currentTarget.getBoundingClientRect().top };
+                        }}>
                         {article.title}
                       </Link>
                     </h2>
                     {article.match && (
                       <p className="notice-match">
-                        {article.match.href ? (
-                          <Link to={article.match.href}>{article.match.label}</Link>
-                        ) : (
-                          article.match.label
-                        )}
+                        {article.match.href ? <Link to={article.match.href}>{article.match.label}</Link> : article.match.label}
                       </p>
                     )}
-                    {article.excerpt && <p className="notice-excerpt">{article.excerpt}</p>}
+                    {excerpt && <p className={committedQuery ? 'notice-excerpt notice-hit' : 'notice-excerpt'}>{excerpt}</p>}
+                  </div>
+                  <div className="notice-origin">
+                    <span>{site}</span>
+                    {columns.length > 0 && <span>{columns.join(' · ')}</span>}
                   </div>
                   <div className="notice-end">
-                    {article.attachmentCount > 0 && (
+                    {date.value ? <time dateTime={date.value}>{date.label}</time> : <span>{date.label}</span>}
+                    {article.status === 'linked' ? <span>公众号原文</span> : article.attachmentCount > 0 && (
                       <span aria-label={`${article.attachmentCount} 个附件`}>
-                        <Paperclip aria-hidden="true" />
-                        {article.attachmentCount}
+                        <Paperclip aria-hidden="true" />{article.attachmentCount}
                       </span>
                     )}
-                    <Button asChild variant="ghost" size="icon">
-                      <Link to={`/articles/${article.id}`} aria-label="统一阅读">
-                        <ChevronRight aria-hidden="true" />
-                      </Link>
-                    </Button>
                   </div>
                 </article>
               );
             })}
           </div>
-
-          {!relatedResults && (
+          {!relatedResults && results.total > results.pageSize && (
             <nav className="notice-pagination" aria-label="通知分页">
-              <span>
-                第 {listState.data.page} /{' '}
-                {Math.max(1, Math.ceil(listState.data.total / listState.data.pageSize))} 页
-              </span>
+              <span>{updating ? '正在更新…' : `第 ${results.page} / ${Math.ceil(results.total / results.pageSize)} 页`}</span>
               <div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  aria-label="上一页"
-                  disabled={listState.data.page <= 1}
-                onClick={() => updatePage(committedPage - 1)}
-                >
+                <Button type="button" variant="outline" size="icon" aria-label="上一页"
+                  disabled={updating || results.page <= 1} onClick={() => commit(committedQuery, filters, results.page - 1)}>
                   <ChevronLeft aria-hidden="true" />
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  aria-label="下一页"
-                  disabled={
-                    listState.data.page >=
-                    Math.max(1, Math.ceil(listState.data.total / listState.data.pageSize))
-                  }
-                  onClick={() => updatePage(committedPage + 1)}
-                >
+                <Button type="button" variant="outline" size="icon" aria-label="下一页"
+                  disabled={updating || results.page >= Math.ceil(results.total / results.pageSize)}
+                  onClick={() => commit(committedQuery, filters, results.page + 1)}>
                   <ChevronRight aria-hidden="true" />
                 </Button>
               </div>

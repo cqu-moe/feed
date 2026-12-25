@@ -1,3 +1,4 @@
+import { Link } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@cqu-moe/ui';
 import { CircleAlert, CircleCheck, Clock3, ExternalLink, Pause } from 'lucide-react';
 import type { Source } from './api';
@@ -79,6 +80,9 @@ function ColumnDetails({ source, status, admin }: { source: Source; status: Sour
         ? <div><dt>本轮最早检查</dt><dd>{discoveryTimeLabel(plannedAt)}</dd></div>
         : admin && <div><dt>下次检查</dt><dd>{!source.maintenanceStateKnown ? '未知' : scheduled ? discoveryTimeLabel(source.nextDiscoveryAt) : '未安排'}</dd></div>}
     </dl>
-    <a className="feed-plain-link" href={source.listUrl ?? source.url} target="_blank" rel="noreferrer">打开原栏目 <ExternalLink aria-hidden="true" /></a>
+    <div className="directory-links">
+      <Link className="feed-plain-link" to={'/?source=' + encodeURIComponent(source.id)}>浏览栏目通知</Link>
+      <a className="feed-plain-link" href={source.listUrl ?? source.url} target="_blank" rel="noreferrer">打开原栏目 <ExternalLink aria-hidden="true" /></a>
+    </div>
   </div>;
 }

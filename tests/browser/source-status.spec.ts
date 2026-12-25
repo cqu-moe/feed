@@ -37,6 +37,9 @@ test('source status distinguishes paused sources from active collection health',
   await expect(page.getByText('12 条')).toBeVisible();
   await expect(page.getByText('上次采集失败：列表页暂时不可访问')).toBeVisible();
   await expect(page.getByRole('link', { name: '打开原栏目' })).toHaveAttribute('href', 'https://civil.example.edu/notices.htm');
+  await page.getByRole('link', { name: '浏览栏目通知' }).click();
+  await expect(page).toHaveURL(/\?source=civil$/);
+  await expect(page.getByRole('button', { name: '土木学院 · 公告' })).toBeVisible();
 });
 
 test('source status reflects overdue, validation and legacy API states', async ({ page }) => {

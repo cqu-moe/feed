@@ -50,6 +50,25 @@ test('legacy list keeps page clamping, search routing and filter error order',as
   assert.equal((await list({q:'优'.repeat(101)+'异生'})).status,200);
   assert.equal((await list({q:'   '})).total,2);
 });
+test('legacy list treats repeated sources as any-of across sites with dates and pagination intact',async()=>{
+  const list=async query=>{
+    const response=await mf.dispatchFetch('https://feed.test/api/articles?'+query);
+    return {status:response.status,...await response.json()};
+  };
+  const both=await list('source=jwc&source=civil&source=jwc');
+  assert.equal(both.status,200);assert.equal(both.total,2);
+  assert.deepEqual(both.articles.map(row=>row.id),[second,id]);
+  const dated=await list('source=jwc&source=civil&from=2026-10-02');
+  assert.equal(dated.total,1);assert.deepEqual(dated.articles.map(row=>row.id),[second]);
+  const empty=await list('source=jwc&source=');
+  assert.equal(empty.total,1);assert.deepEqual(empty.articles.map(row=>row.id),[id]);
+  const secondPage=await list('source=jwc&source=civil&page=2');
+  assert.equal(secondPage.page,2);assert.equal(secondPage.total,2);assert.deepEqual(secondPage.articles,[]);
+  const unknown=await list('source=jwc&source=missing');
+  assert.equal(unknown.status,400);assert.equal(unknown.error,'未知来源');
+  const mismatch=await list('site=7fd03676e5751e9b6dd95ecb&source=jwc&source=civil');
+  assert.equal(mismatch.status,400);assert.equal(mismatch.error,'部门与栏目不匹配');
+});
 test('legacy list falls back to article_search for long queries and to LIKE for short ones',async()=>{
   const list=async q=>{
     const response=await mf.dispatchFetch('https://feed.test/api/articles?'+new URLSearchParams({q}));

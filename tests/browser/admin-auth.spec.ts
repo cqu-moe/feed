@@ -31,7 +31,7 @@ test('logged-out admin routes preserve the requested target through login', asyn
   await page.goto('/admin/tasks?scope=failed');
 
   await expect(page).toHaveURL(new RegExp('/login\\?next=%2Fadmin%2Ftasks%3Fscope%3Dfailed$'));
-  await expect(page.getByRole('link', { name: '登录', exact: true })).toHaveAttribute(
+  await expect(page.getByRole('link', { name: '登录并开始阅读', exact: true })).toHaveAttribute(
     'href',
     '/auth/login?next=%2Fadmin%2Ftasks%3Fscope%3Dfailed',
   );
