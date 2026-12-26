@@ -50,52 +50,35 @@ test('anonymous landing CTAs preserve a safe return target', async ({ page }) =>
   for (const { next, authNext } of cases) {
     await openAnonymousLanding(page, next);
     const expectedHref = `/auth/login?next=${encodeURIComponent(authNext)}`;
-    const mainAndFooterLogin = page.getByRole('link', { name: '登录并开始阅读' });
-    await expect(mainAndFooterLogin).toHaveCount(2);
-    await expect(mainAndFooterLogin.nth(0)).toHaveAttribute('href', expectedHref);
-    await expect(mainAndFooterLogin.nth(1)).toHaveAttribute('href', expectedHref);
-    const ctaColors = await mainAndFooterLogin.evaluateAll(links => links.map(link => {
-      const styles = getComputedStyle(link);
-      return { background: styles.backgroundColor, foreground: styles.color };
-    }));
-    expect(ctaColors).toHaveLength(2);
-    for (const cta of ctaColors) expect(cta.foreground).not.toBe(cta.background);
-    await expect(page.getByRole('link', { name: '登录', exact: true }))
-      .toHaveAttribute('href', expectedHref);
+    for (const name of ['登录并开始阅读', '进入通知列表']) {
+      const login = page.getByRole('link', { name, exact: true });
+      await expect(login).toHaveAttribute('href', expectedHref);
+      const contrast = await login.evaluate(link => {
+        const styles = getComputedStyle(link);
+        return styles.backgroundColor !== styles.color;
+      });
+      expect(contrast).toBe(true);
+    }
+    await page.getByRole('link', { name: '了解功能' }).click();
+    await page.getByRole('button', { name: '订阅更新' }).click();
     await expect(page.getByRole('link', { name: '登录并设置订阅' }))
       .toHaveAttribute('href', '/auth/login?next=%2Fsubscriptions');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '订阅更新' })).toBeFocused();
   }
 });
 
-test('landing demo search keeps archive and delivery previews synchronized', async ({ page }) => {
+test('public landing keeps articles and search behind login', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/articles')) requests.push(request.url());
+  });
   await openAnonymousLanding(page, '/subscriptions');
-  const search = page.getByRole('textbox', { name: '搜索通知示例' });
-  const examTitle = '关于期中考试安排的通知';
-  const examFile = '期中考试安排表.pdf';
-
-  await search.fill('不存在');
-  await expect(page.getByText('没有找到这条通知')).toBeVisible();
-  await page.getByRole('button', { name: '查看全部示例' }).click();
-  await expect(page.getByText('4 条通知示例')).toBeVisible();
-
-  await page.getByRole('button', { name: '选课', exact: true }).click();
-  await expect(page.getByText('1 条通知示例')).toBeVisible();
-  await expect(page.getByRole('button', { name: /关于开展本科生课程补选的通知/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: new RegExp(examTitle) })).not.toBeVisible();
-
-  await page.getByRole('button', { name: '考试', exact: true }).click();
-  await expect(page.getByText('1 条通知示例')).toBeVisible();
-  await page.getByRole('button', { name: new RegExp(examTitle) }).click();
-  await expect(page.getByRole('heading', { level: 3, name: examTitle })).toBeVisible();
-
-  await page.getByRole('button', { name: /^查看附件/ }).click();
-  await expect(page.getByRole('button', { name: new RegExp(examFile) })).toBeVisible();
-
-  await page.getByRole('button', { name: /^有更新，就发邮件/ }).click();
-  const immediateHeading = page.getByRole('heading', { level: 3, name: '你关注的栏目有新通知。' });
-  await expect(immediateHeading).toBeVisible();
-  await expect(immediateHeading.locator('..')).toContainText(examTitle);
-  await expect(immediateHeading.locator('..')).toContainText('即时邮件');
+  await expect(page.locator('article, input, [href^="/articles/"], [href="#landing-archive"]')).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText(/通知示例|试搜通知|关于期中考试安排的通知|课程补选工作安排/);
+  await expect(page.getByRole('link', { name: '登录并开始阅读' })).toBeInViewport();
+  await expect(page.getByRole('button', { name: '常见问题' })).toBeVisible();
+  expect(requests).toEqual([]);
 });
 
 test('mobile landing stays keyboard-usable and overflow-free in both themes', async ({ page }) => {
@@ -107,20 +90,92 @@ test('mobile landing stays keyboard-usable and overflow-free in both themes', as
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 
-    const search = page.getByRole('textbox', { name: '搜索通知示例' });
-    await search.focus();
-    await page.keyboard.type('考试');
-    await expect(page.getByText('1 条通知示例')).toBeVisible();
-
-    const exam = page.getByRole('button', { name: /关于期中考试安排的通知/ });
-    await exam.focus();
+    const help = page.getByRole('button', { name: '常见问题' });
+    await help.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('heading', { level: 3, name: '关于期中考试安排的通知' })).toBeVisible();
-
-    const immediate = page.getByRole('button', { name: /^有更新，就发邮件/ });
-    await immediate.focus();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    const question = page.locator('summary').nth(1);
+    await question.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('heading', { level: 3, name: '你关注的栏目有新通知。' })).toBeVisible();
+    await expect(page.locator('details').nth(1)).toHaveAttribute('open', '');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('details').nth(1)).not.toHaveAttribute('open', '');
+    await page.keyboard.press('Escape');
+    await expect(help).toBeFocused();
+    await expect(page.getByRole('link', { name: '登录并开始阅读' })).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
+});
+
+async function scrollToProgress(page: Page, progress: number) {
+  await page.evaluate(value => {
+    const root = document.documentElement;
+    window.scrollTo({ top: value * (root.scrollHeight - root.clientHeight), behavior: 'instant' });
+  }, progress);
+}
+
+async function flightState(page: Page) {
+  return page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const plane = box('.fl-plane');
+    const paper = box('.fl-paper');
+    const envelope = box('.fl-envelope');
+    const x = plane.left + plane.width / 2;
+    const y = plane.top + plane.height / 2;
+    return {
+      onStamp: x > paper.left && x < paper.right && y > paper.top && y < paper.bottom,
+      delivered: Math.abs(x - envelope.left - envelope.width / 2) < 2 && y > envelope.top + envelope.height * .6,
+      sealed: box('.fl-lid').height > envelope.height * .98,
+      inView: x > 0 && x < innerWidth && y > 0 && y < innerHeight,
+      visibleRows: [...document.querySelectorAll('.fl-features li')].filter(row => +getComputedStyle(row).opacity > .99).length,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+}
+
+for (const width of [1440, 320]) {
+  test(`landing flight follows scrolling both ways at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 320 ? 568 : 900 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    if (width === 320) {
+      // Exercise browsers with Web Animations but no native scroll timeline.
+      await page.addInitScript(() => Object.defineProperty(window, 'ScrollTimeline', { value: undefined }));
+    }
+    await openAnonymousLanding(page, '/');
+    await expect.poll(() => flightState(page)).toMatchObject({ onStamp: true, inView: true, sealed: false, overflow: false });
+    await scrollToProgress(page, .44);
+    await expect.poll(() => flightState(page)).toMatchObject({ onStamp: false, inView: true, delivered: false, overflow: false });
+    await scrollToProgress(page, 1);
+    await expect.poll(() => flightState(page)).toMatchObject({ delivered: true, sealed: true, visibleRows: 3, overflow: false });
+    await page.getByRole('link', { name: '回到顶部' }).click();
+    await expect.poll(() => flightState(page)).toMatchObject({ onStamp: true, inView: true, sealed: false });
+  });
+}
+
+test('reduced motion leaves the illustration still and the guide readable, even after a preference change', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openAnonymousLanding(page, '/');
+  await scrollToProgress(page, .48);
+  await expect.poll(() => flightState(page)).toMatchObject({ onStamp: false });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(() => flightState(page)).toMatchObject({ onStamp: true, sealed: true, visibleRows: 3 });
+  await page.getByRole('link', { name: '了解功能' }).click();
+  await expect.poll(() => flightState(page)).toMatchObject({ onStamp: true, sealed: true, visibleRows: 3 });
+  await page.getByRole('button', { name: '跨站搜索' }).click();
+  await expect(page.getByRole('dialog').getByText(/输入关键词，搜索标题/)).toBeVisible();
+});
+
+test('a partially revealed feature keeps its hit target between pointer down and up', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openAnonymousLanding(page, '/');
+  await scrollToProgress(page, .74);
+  const feature = page.getByRole('listitem').filter({ hasText: '订阅更新' });
+  await expect.poll(() => feature.evaluate(row => {
+    const opacity = Number(getComputedStyle(row).opacity);
+    return opacity > .1 && opacity < .5;
+  })).toBe(true);
+  await feature.getByRole('button').click();
+  await expect(page.getByRole('dialog').getByText('怎样接收关注栏目的更新？')).toBeFocused();
+  await expect(page.getByRole('link', { name: '登录并设置订阅' })).toBeVisible();
 });

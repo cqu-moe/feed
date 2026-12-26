@@ -15,15 +15,16 @@ export function safeNext(value: string | null): string {
   return value;
 }
 
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeZone: 'Asia/Shanghai' });
+const dateTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai',
+});
+
 export function formatDateTime(value: string | null): string {
   if (!value) return '未记录';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '时间无效';
-  return new Intl.DateTimeFormat('zh-CN', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: 'Asia/Shanghai',
-  }).format(date);
+  return dateTimeFormat.format(date);
 }
 
 export function formatPublicationDate(value: string | null): string {
@@ -31,10 +32,7 @@ export function formatPublicationDate(value: string | null): string {
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
   const date = new Date(dateOnly ? `${value}T00:00:00+08:00` : value);
   if (Number.isNaN(date.getTime())) return '时间无效';
-  return new Intl.DateTimeFormat('zh-CN', {
-    dateStyle: 'medium',
-    timeZone: 'Asia/Shanghai',
-  }).format(date);
+  return dateFormat.format(date);
 }
 
 export function formatBytes(value: number | null): string {

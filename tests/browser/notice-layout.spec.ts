@@ -198,6 +198,7 @@ test('a long title without attachments remains usable across reading widths', as
   await page.goto(`/articles/${articleId}`);
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.getByRole('heading', { level: 1, name: detail.article.title })).toBeVisible();
-  await expect(page.getByText('这篇通知没有附件。')).toBeVisible();
+  await expect(page.locator('#notice-attachments')).toHaveCount(0);
+  await expect(page.getByText('这篇通知没有附件。')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

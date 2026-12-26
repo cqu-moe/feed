@@ -54,8 +54,8 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   await screen.getByLabel('搜索通知').fill('FEED02 网页通知唯一关键词');
   await screen.getByLabel('搜索通知').press('Enter');
   await expect(screen.getByRole('heading', { level: 2, name: 'FEED02 网页通知（当前完整版本）' })).toBeVisible();
-  await expect(screen.getByRole('link', '统一阅读')).toHaveCount(1);
-  await screen.getByRole('link', '统一阅读').click();
+  await expect(screen.getByRole('link', 'FEED02 网页通知（当前完整版本）')).toHaveCount(1);
+  await screen.getByRole('link', 'FEED02 网页通知（当前完整版本）').click();
   await expect(screen.getByRole('heading', { level: 1, name: 'FEED02 网页通知（当前完整版本）' })).toBeVisible();
   await expect(screen.getByText('这是当前完整网页正文，包含 FEED02 网页通知唯一关键词。')).toBeVisible();
   await expect(screen.getByText('新版本暂未就绪')).toBeVisible();
@@ -165,11 +165,13 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   await expect(screen.getByRole('navigation', '通知分页').getByText('第 1 / 2 页')).toBeVisible();
   await screen.getByRole('button', '清除筛选').click();
 
-  await screen.getByRole('combobox', '按来源筛选').click();
-  await screen.getByRole('option', '国际处').click();
+  await screen.getByRole('button', '全部来源').click();
+  await screen.getByLabel('搜索站点或栏目').fill('国际处');
+  await screen.getByRole('checkbox', '国际处').click();
+  await screen.getByRole('button', '应用筛选').click();
   await expect(screen.getByRole('heading', { level: 2, name: 'FEED02 PDF 正文通知' })).toBeVisible();
-  await expect(screen.getByRole('link', '统一阅读')).toHaveCount(1);
-  await screen.getByRole('link', '统一阅读').click();
+  await expect(screen.getByRole('link', 'FEED02 PDF 正文通知')).toHaveCount(1);
+  await screen.getByRole('link', 'FEED02 PDF 正文通知').click();
   const originalFrame = browser.frameLocator('iframe[title="通知原件.pdf PDF 预览"]');
   await expect(originalFrame.getByText('REAL PDF PAGE ONE', { exact: true })).toBeVisible({ timeout: 15000 });
   await expect(screen.getByText('这是可搜索的正文文字，但默认阅读仍应打开原件。')).toHaveCount(0);
@@ -177,7 +179,7 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   const wheelDistance = await browser.evaluate(() => {
     const doc = document.querySelector<HTMLIFrameElement>('iframe[title="通知原件.pdf PDF 预览"]')!.contentDocument!;
     const region = doc.querySelector('[aria-label="PDF 连续阅读"]')!.getBoundingClientRect();
-    const page = doc.querySelector('[aria-label="PDF 第 2 页"]')!.getBoundingClientRect();
+    const page = doc.querySelector('.pdfViewer .page[data-page-number="2"]')!.getBoundingClientRect();
     return page.top - region.top + Math.min(page.height, region.height) / 2 - region.height / 2;
   });
   try {
@@ -204,7 +206,7 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
         const doc = frame.contentDocument!, region = doc.querySelector('[aria-label="PDF 连续阅读"]')!;
         return { scrollTop: region.scrollTop, height: region.clientHeight, scrollHeight: region.scrollHeight,
           activePage: new URL(frame.contentWindow!.location.href).searchParams.get('page'),
-          pages: Array.from(doc.querySelectorAll('.feed-reader-page')).map(page => ({ top: (page as HTMLElement).offsetTop, height: page.clientHeight })) };
+          pages: Array.from(doc.querySelectorAll('.pdfViewer .page')).map(page => ({ top: (page as HTMLElement).offsetTop, height: page.clientHeight })) };
       });
       await writeFile(join(process.env.FEED_E2E_OUTPUT!, 'wheel-failure-evidence.json'), JSON.stringify({ wheelDistance, observed }, null, 2));
     } catch (captureError) { throw new AggregateError([error, captureError], 'PDF wheel assertion and observation both failed', { cause: error }); }
@@ -215,9 +217,9 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   await expect(originalFrame.getByText('1 / 3')).toBeVisible();
   await expect.poll(() => readerGeometry(browser)).toMatchObject({ page: 1, inScrollport: true, painted: true });
   const beforeInternalLink = await readerGeometry(browser);
-  await originalFrame.getByLabel('PDF 第 1 页').getByRole('link').click();
+  await originalFrame.locator('.pdfViewer .page[data-page-number="1"]').getByRole('link').click();
   await expect(originalFrame.getByText('3 / 3')).toBeVisible();
-  await expect(originalFrame.getByLabel('PDF 第 3 页')).toBeVisible();
+  await expect(originalFrame.locator('.pdfViewer .page[data-page-number="3"]')).toBeVisible();
   await expect.poll(() => readerGeometry(browser)).toMatchObject({ page: 3, inScrollport: true, painted: true });
   const beforeZoom = await readerGeometry(browser);
   await originalFrame.getByRole('button', { name: '放大' }).click();
@@ -225,6 +227,8 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   await expect(originalFrame.getByText('3 / 3')).toBeVisible();
   const afterZoom = await readerGeometry(browser);
 
+  await expect(browser.locator('iframe[title="普通附件.pdf PDF 预览"]')).toHaveCount(0);
+  await screen.getByRole('button', '预览 普通附件.pdf').click();
   const ordinaryFrame = browser.frameLocator('iframe[title="普通附件.pdf PDF 预览"]');
   await expect(ordinaryFrame.getByText('ORDINARY ATTACHMENT PAGE ONE', { exact: true })).toBeVisible({ timeout: 15000 });
 
@@ -331,7 +335,7 @@ test('FEED02 archive failures recover without fake content and denial is immedia
     if (sessionStorage.getItem('feed02-canvas-fault-injected') === '1') return;
     const fillRect = CanvasRenderingContext2D.prototype.fillRect;
     CanvasRenderingContext2D.prototype.fillRect = function (...args) {
-      if (this.canvas.isConnected && this.canvas.width > 100) {
+      if (this.canvas.width > 100 && this.canvas.height > 100) {
         CanvasRenderingContext2D.prototype.fillRect = fillRect;
         sessionStorage.setItem('feed02-canvas-fault-injected', '1');
         throw new Error('Browser canvas drawing temporarily unavailable');
@@ -339,22 +343,17 @@ test('FEED02 archive failures recover without fake content and denial is immedia
       return fillRect.apply(this, args);
     };
   })();`);
-  // Keep the real URL-change session read pending across download navigation.
+  // Page normalization must not race the protected download with another session read.
   let sessionReads = 0;
-  let sessionHeld = false;
-  let resumeSession!: () => void;
-  const pendingSession = new Promise<void>(resolve => { resumeSession = resolve; });
   await browser.route(`${process.env.FEED_E2E_APP_URL}/api/session`, async route => {
-    if (++sessionReads === 2) { sessionHeld = true; await pendingSession; }
+    sessionReads += 1;
     await route.continue();
   });
-  let failedDrawDownload: Awaited<ReturnType<Browser['waitForDownload']>>;
-  try {
-    await app.open(readerPath);
-    await expect(screen.getByRole('heading', 'PDF 页面暂时无法呈现')).toBeVisible({ timeout: 15000 });
-    await expect.poll(() => sessionHeld).toBe(true);
-    failedDrawDownload = await browser.waitForDownload(() => screen.getByRole('link', '下载 PDF').click());
-  } finally { resumeSession(); }
+  await app.open(readerPath);
+  await expect(screen.getByRole('heading', 'PDF 页面暂时无法呈现')).toBeVisible({ timeout: 15000 });
+  await expect(browser).toHaveURL(/\?page=1$/);
+  const failedDrawDownload = await browser.waitForDownload(() => screen.getByRole('link', '下载 PDF').click());
+  expect(sessionReads).toBe(1);
   await expect(screen.getByRole('button', '重试预览')).toBeVisible();
   const manifest = await control('reading-manifest') as { currentPdfSha256: string };
   expect(sha256(await readFile(failedDrawDownload.absolutePath))).toBe(manifest.currentPdfSha256);
@@ -412,7 +411,7 @@ async function readerGeometry(browser: Browser) {
     const doc = frame.contentDocument!;
     const page = Number(new URL(frame.contentWindow!.location.href).searchParams.get('page'));
     const region = doc.querySelector('[aria-label="PDF 连续阅读"]')!.getBoundingClientRect();
-    const sheet = doc.querySelector(`[aria-label="PDF 第 ${page} 页"]`)!;
+    const sheet = doc.querySelector(`.pdfViewer .page[data-page-number="${page}"]`)!;
     const box = sheet.getBoundingClientRect();
     const canvas = sheet.querySelector('canvas');
     const pixels = canvas?.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;

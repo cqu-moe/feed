@@ -1,5 +1,6 @@
 import { lazy, Suspense, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { RouterProvider } from 'react-router/dom';
 import {
   createBrowserRouter,
   isRouteErrorResponse,
@@ -7,13 +8,13 @@ import {
   NavLink,
   Outlet,
   redirect,
-  RouterProvider,
   useLocation,
   useLoaderData,
   useNavigate,
   useRouteError,
   useRouteLoaderData,
   type LoaderFunctionArgs,
+  type ShouldRevalidateFunction,
 } from 'react-router';
 import {
   AppShell,
@@ -30,7 +31,6 @@ import { BellPlus, House, RefreshCw, UserRound } from 'lucide-react';
 import { parseSession, requestJson, type Session } from './api';
 import { AccessDeniedState, AdminDeniedState, FeedBrand, LoginRequiredState, LogoutButton, safeNext, usePageTitle } from './components';
 import { AccessPage, AccountPage, LoginPage, SourcesPage } from './pages';
-import { ArticlesPage } from './notices';
 import {
   initFeedTelemetry,
   markFeedSessionReady,
@@ -47,6 +47,10 @@ const PdfReader = lazy(() => import('./pdf-reader'));
 type RootLoader = { session: Session };
 
 function confirmSession(session: Session, startedAt: number): void {
+  // The parent already owns session events for embedded readers. Start
+  // recording dependencies only once a top-level session is confirmed.
+  if (window.self !== window.top && window.location.pathname.startsWith('/reader/')) return;
+  void initFeedTelemetry();
   syncFeedIdentity(session.authenticated ? session.user?.id ?? null : null);
   if (session.authenticated) {
     markFeedSessionReady(session.entitled, Math.max(0, Math.round(performance.now() - startedAt)));
@@ -112,6 +116,17 @@ async function loadAccess() {
   }
   return { session: result.data };
 }
+
+// Search, revision and page changes fetch their own authorized resources.
+// Recheck the session on entry, explicit revalidation and mutations as usual.
+const revalidateSession: ShouldRevalidateFunction = ({
+  currentUrl, nextUrl, formMethod, defaultShouldRevalidate,
+}) => {
+  const path = currentUrl.pathname;
+  if (!formMethod && path === nextUrl.pathname && currentUrl.search !== nextUrl.search
+    && (path === '/' || path.startsWith('/articles/') || path.startsWith('/reader/'))) return false;
+  return defaultShouldRevalidate;
+};
 
 function Layout() {
   const { session } = useLoaderData() as RootLoader;
@@ -236,8 +251,13 @@ function NotFound() {
   );
 }
 
+function LoadingFeed() {
+  return <PageState state="loading" title="正在打开 CQU Feed" description="正在确认登录状态。" />;
+}
+
 const router = createBrowserRouter([
   {
+    HydrateFallback: LoadingFeed,
     path: '/admin/tasks', loader: loadAdminSession,
     lazy: async () => {
       const { AdminTasksPage } = await import('./admin-tasks');
@@ -246,6 +266,7 @@ const router = createBrowserRouter([
     errorElement: <><TelemetryRoute /><RouteError /></>,
   },
   {
+    HydrateFallback: LoadingFeed,
     path: '/admin/sources', loader: loadAdminSession,
     lazy: async () => {
       const { AdminSourcesPage } = await import('./admin-sources');
@@ -254,37 +275,45 @@ const router = createBrowserRouter([
     errorElement: <><TelemetryRoute /><RouteError /></>,
   },
   {
+    HydrateFallback: LoadingFeed,
     path: '/reader/:articleId/revisions/:revisionId/:filename',
     loader: loadProtectedSession,
+    shouldRevalidate: revalidateSession,
     element: <><TelemetryRoute /><Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}><PdfReader /></Suspense></>,
     errorElement: <><TelemetryRoute /><RouteError /></>,
   },
   {
+    HydrateFallback: LoadingFeed,
     path: '/reader/:id/:filename',
     loader: loadProtectedSession,
+    shouldRevalidate: revalidateSession,
     element: <><TelemetryRoute /><Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}><PdfReader /></Suspense></>,
     errorElement: <><TelemetryRoute /><RouteError /></>,
   },
   {
+    HydrateFallback: LoadingFeed,
     path: '/login',
     loader: loadLogin,
     element: <><TelemetryRoute /><LoginPage /></>,
     errorElement: <><TelemetryRoute /><LoginPage /></>,
   },
   {
+    HydrateFallback: LoadingFeed,
     path: '/access',
     loader: loadAccess,
     element: <><TelemetryRoute /><AccessPage /></>,
     errorElement: <><TelemetryRoute /><AccessDeniedState /></>,
   },
   {
+    HydrateFallback: LoadingFeed,
     path: '/',
     id: 'feed-root',
     loader: loadAuthenticatedSession,
+    shouldRevalidate: revalidateSession,
     element: <Layout />,
     errorElement: <RouteError />,
     children: [
-      { index: true, element: <ArticlesPage /> },
+      { index: true, lazy: async () => ({ Component: (await import('./notices')).ArticlesPage }) },
       { path: 'articles/:id', lazy: async () => ({ Component: (await import('./article-detail')).ArticleDetailPage }) },
       { path: 'sources', element: <SourcesPage /> },
       { path: 'subscriptions', lazy: async () => ({ Component: (await import('./subscriptions')).SubscriptionsPage }) },
@@ -293,8 +322,6 @@ const router = createBrowserRouter([
     ],
   },
 ]);
-
-void initFeedTelemetry();
 
 createRoot(document.getElementById('root')!).render(
   <ThemeProvider>

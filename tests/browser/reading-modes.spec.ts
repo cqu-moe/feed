@@ -147,6 +147,10 @@ test('multiple body PDFs keep stable order and ordinary PDFs remain attachments'
       [downloadPathname(ordinaryPdf)]: ordinary,
     },
   });
+  const ordinaryRequests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === downloadPathname(ordinaryPdf)) ordinaryRequests.push(request.url());
+  });
   await page.goto(`/articles/${articleId}`);
 
   await expect(page.locator('iframe[title="第一份正文原件.pdf PDF 预览"]')).toBeVisible();
@@ -158,10 +162,16 @@ test('multiple body PDFs keep stable order and ordinary PDFs remain attachments'
   await expect(page.locator('#notice-attachments')).not.toContainText('第一份正文原件.pdf');
   await expect(page.locator('#notice-attachments')).not.toContainText('第二份正文原件.pdf');
   await expect(page.locator('#notice-attachments')).toContainText('普通PDF附件.pdf');
+  await expect(page.locator('iframe[title="普通PDF附件.pdf PDF 预览"]')).toHaveCount(0);
+  expect(ordinaryRequests).toEqual([]);
+  await page.getByRole('button', { name: '预览 普通PDF附件.pdf' }).click();
   await expect(
     page.frameLocator('iframe[title="普通PDF附件.pdf PDF 预览"]').getByText('ORDINARY PDF ATTACHMENT'),
   ).toBeVisible({ timeout: 15000 });
 
+  expect(ordinaryRequests).toHaveLength(1);
+  await page.getByRole('button', { name: '收起预览 普通PDF附件.pdf' }).click();
+  await expect(page.locator('iframe[title="普通PDF附件.pdf PDF 预览"]')).toHaveCount(0);
   const secondButton = page.getByRole('button', { name: '原件 PDF：第二份正文原件.pdf' });
   await secondButton.focus();
   await page.keyboard.press('Enter');
@@ -316,7 +326,7 @@ test('a failed legacy body PDF with a constructed URL stays in text mode', async
   await expect(page.getByRole('link', { name: '下载原件 PDF' })).toHaveCount(0);
 });
 
-test('unavailable extracted text keeps its switch position and explains why', async ({ page }) => {
+test('PDF-only notices skip empty text mode and explain text availability in the archive', async ({ page }) => {
   const original = makePdf([{ text: 'ORIGINAL WHEN TEXT IS UNAVAILABLE' }]);
   const detail = readingDetail('pdf');
   detail.article.bodyText = pdfTextUnavailable;
@@ -326,11 +336,15 @@ test('unavailable extracted text keeps its switch position and explains why', as
   await page.goto(`/articles/${articleId}`);
 
   await expect(page.frameLocator('iframe[title="通知原件.pdf PDF 预览"]').getByText('ORIGINAL WHEN TEXT IS UNAVAILABLE')).toBeVisible({ timeout: 15000 });
-  const textButton = page.getByRole('button', { name: '正文', exact: true });
-  await textButton.focus();
-  await page.keyboard.press('Enter');
-  await expect(textButton).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByText('这个版本的正文还没有可提取文字，请先阅读原件 PDF。')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: '阅读方式' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '正文', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '单独打开 PDF' })).toHaveAttribute(
+    'href', `/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
+  await expect(page.getByRole('link', { name: '网页快照' })).toBeVisible();
+  await page.getByRole('button', { name: '存档信息' }).click();
+  await expect(page.getByRole('dialog').getByText('暂未提取到可读文字，可阅读 PDF 原件。')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.frameLocator('iframe[title="通知原件.pdf PDF 预览"]').getByText('ORIGINAL WHEN TEXT IS UNAVAILABLE')).toBeVisible();
   await expect(page.getByText(pdfTextUnavailable)).toHaveCount(0);
 });
 
@@ -357,7 +371,7 @@ test('original preview failure keeps text and protected download available', asy
   await page.getByRole('button', { name: '原件 PDF：通知原件.pdf' }).focus();
   await page.keyboard.press('Enter');
   await expect(failedFrame.getByRole('heading', { name: 'PDF 暂时无法预览' })).toBeVisible({ timeout: 15000 });
-  await expect(downloadBytes(page, page.getByRole('link', { name: '下载原件 PDF' }))).resolves.toEqual(original);
+  await expect(downloadBytes(page, failedFrame.getByRole('link', { name: '下载 PDF', exact: true }))).resolves.toEqual(original);
 });
 
 test('original mode stays usable across widths, themes, and keyboard switching', async ({ page }) => {

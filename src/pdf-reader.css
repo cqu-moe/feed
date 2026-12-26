@@ -5,6 +5,7 @@
   height: 100dvh;
   flex-direction: column;
   overflow: hidden;
+  container: feed-reader / inline-size;
   background: var(--muted);
 }
 
@@ -13,58 +14,126 @@
   top: 0;
   z-index: 10;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   flex: none;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
   gap: var(--space-2);
   padding: var(--space-2);
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+  scrollbar-width: none;
 }
 
-.feed-reader-toolbar span {
+.feed-reader-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.feed-reader-toolbar-group {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.feed-reader-page-status {
   min-width: 3.5rem;
+  color: var(--muted-foreground);
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-.feed-reader-document {
-  position: relative;
-  width: 100%;
-  min-height: 0;
-  flex: 1;
-  overflow: auto;
-  overflow-anchor: none;
-  padding: var(--space-3);
+.feed-reader-zoom-reset {
+  min-width: 4.5rem;
+  padding-inline: var(--space-1);
+  font-variant-numeric: tabular-nums;
 }
 
-.feed-reader-document .react-pdf__Document {
-  display: flex;
-  width: max-content;
-  min-width: 100%;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.feed-reader-page {
-  display: grid;
+.feed-reader-toolbar-divider {
+  width: 1px;
+  height: var(--space-5);
   flex: none;
-  overflow: hidden;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-popover);
+  border: 0;
+  background: var(--border);
+}
+
+.feed-reader-toolbar [aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.feed-reader-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.feed-reader-document {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.feed-reader-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  margin: 0;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  font-size: var(--text-sm);
+  pointer-events: none;
   place-items: center;
 }
 
-.feed-reader-page > .react-pdf__Page {
-  width: 100%;
+@container feed-reader (inline-size < 26rem) {
+  .feed-reader-toolbar {
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+  }
+
+  .feed-reader-toolbar-group {
+    gap: 0;
+  }
+
+  .feed-reader-toolbar-divider {
+    display: none;
+  }
+
+  .feed-reader-page-status {
+    min-width: 3rem;
+  }
+
+  .feed-reader-zoom-reset {
+    min-width: 4rem;
+  }
+
+  .feed-reader-download-label {
+    display: none;
+  }
 }
 
-.feed-reader-page[data-feed-page-state='placeholder'] > p {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--text-sm);
+@media (pointer: coarse) {
+  @container feed-reader (inline-size < 26rem) {
+    .feed-reader-page-status {
+      min-width: 2.25rem;
+    }
+
+    .feed-reader-zoom-reset {
+      min-width: 2.75rem;
+    }
+
+    .feed-reader-zoom-reset svg {
+      display: none;
+    }
+  }
+}
+
+@container feed-reader (inline-size < 22rem) {
+  .feed-reader-toolbar { padding-inline: 0; gap: 0; }
+  .feed-reader-page-status { min-width: 0; font-size: var(--text-xs); }
 }

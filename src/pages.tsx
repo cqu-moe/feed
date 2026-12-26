@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams, useRouteLoaderData } from 'react-router';
+import { Link, useSearchParams, useRouteLoaderData } from 'react-router';
 import {
   Alert,
   AlertDescription,
@@ -51,19 +51,19 @@ export function AccessPage() {
 function subscriptionLimitLabel(account: AvailableSessionAccount) {
   const limit = account.subscriptionLimit;
   if (limit.kind === 'unlimited') return '无限';
-  if (limit.kind === 'missing') return '未配置（按 0 个执行）';
+  if (limit.kind === 'missing') return '暂未开通订阅额度';
   return `${limit.value} 个`;
 }
 
 function accountStateLabel(account: SessionAccount) {
   if (account.status !== 'available') {
-    if (account.status === 'auth_unavailable') return 'Auth 暂不可用';
-    if (account.reason === 'AUTH_DATA_INVALID') return '权益数据异常';
+    if (account.status === 'auth_unavailable') return '统一账号服务暂不可用';
+    if (account.reason === 'AUTH_DATA_INVALID') return '暂时无法核对权限';
     if (account.reason === 'SUBJECT_UNAVAILABLE') return '用户当前不可用';
-    if (account.reason === 'INVALID_CLIENT' || account.reason === 'CLIENT_NOT_ALLOWED') return '服务身份配置异常';
+    if (account.reason === 'INVALID_CLIENT' || account.reason === 'CLIENT_NOT_ALLOWED') return '暂时无法验证账号';
     return '账户状态暂不可用';
   }
-  return account.access ? '订阅能力可用' : '缺少访问权益';
+  return account.access ? '可以访问通知' : '尚未开通访问权限';
 }
 
 function accountEmailLabel(account: AvailableSessionAccount) {
@@ -93,9 +93,7 @@ export function AccountPage() {
         <div className="feed-source-heading">
           <div>
             <h2>{session.user?.name ?? session.user?.email ?? '当前账号'}</h2>
-            <p className="feed-account-note">
-              在「我的订阅」中选择栏目和接收方式。
-            </p>
+            {availableAccount?.access && <Link className="feed-plain-link" to="/subscriptions">管理我的订阅</Link>}
           </div>
           <span
             className={`feed-source-state ${stateClass}`}
@@ -120,9 +118,9 @@ export function AccountPage() {
           </dl>
         ) : (
           <Alert variant={account?.status === 'auth_unavailable' ? 'default' : 'destructive'}>
-            <AlertTitle>{account?.status === 'auth_unavailable' ? 'Auth 暂不可用' : '暂时无法确认账户状态'}</AlertTitle>
+            <AlertTitle>{account?.status === 'auth_unavailable' ? '统一账号服务暂不可用' : '暂时无法确认账户状态'}</AlertTitle>
             <AlertDescription>
-              当前配置和已采集内容会保留；请在服务恢复后重新打开此页面，不会把本次故障当作撤权。
+              暂时无法核对访问权限和订阅额度，请稍后刷新。已保存的订阅不受影响。
             </AlertDescription>
           </Alert>
         )}
@@ -155,7 +153,7 @@ export function SourcesPage() {
 
   return (
     <div className="feed-sources-page">
-      <PageHeader title="采集状态" description="展开网站查看栏目与最近检查。" />
+      <PageHeader title="采集状态" description="展开站点可查看栏目更新情况，或直接浏览已存档的通知。" />
       {state.kind === 'loading' && (
         <PageState state="loading" title="正在加载采集状态" description="正在读取各栏目最近运行结果。" />
       )}

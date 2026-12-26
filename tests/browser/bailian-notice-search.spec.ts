@@ -1,19 +1,13 @@
-import type { Page } from '@playwright/test';
 import { expect, installReadingRoutes, test } from './fixtures';
 
-async function selectComboboxValue(page: Page, name: string, value: string) {
-  await page.getByRole('combobox', { name }).click();
-  await page.getByRole('option', { name: value, exact: true }).click();
-}
+const sources = [
+  { id: 'academic', siteId: 'university', siteName: '重庆大学', name: '教务处通知', url: 'https://example.edu/', lastRunAt: null, articleCount: 1 },
+  { id: 'youth', siteId: 'university', siteName: '重庆大学', name: '团委通知', url: 'https://youth.example.edu/', lastRunAt: null, articleCount: 1 },
+  { id: 'library', siteId: 'library', siteName: '图书馆', name: '馆务公告', url: 'https://library.example.edu/', lastRunAt: null, articleCount: 1 },
+];
 
 test('related search commits combined filters once and separates failure from recovery', async ({ page }) => {
-  await installReadingRoutes(page, {
-    sources: [
-      { id: 'academic', siteId: 'university', siteName: '重庆大学', name: '教务处通知', url: 'https://example.edu/', lastRunAt: null, articleCount: 1 },
-      { id: 'youth', siteId: 'university', siteName: '重庆大学', name: '团委通知', url: 'https://youth.example.edu/', lastRunAt: null, articleCount: 1 },
-      { id: 'library', siteId: 'library', siteName: '图书馆', name: '馆务公告', url: 'https://library.example.edu/', lastRunAt: null, articleCount: 1 },
-    ],
-  });
+  await installReadingRoutes(page, { sources });
   let articlesStatus = 200;
   const articleRequests: string[] = [];
   await page.route('**/api/articles?*', async route => {
@@ -49,11 +43,14 @@ test('related search commits combined filters once and separates failure from re
   await page.goto('/');
   const searchBox = page.getByRole('searchbox', { name: '搜索通知' });
   await searchBox.fill('挂科以后还能怎么参加考试');
-  await selectComboboxValue(page, '按发布站点筛选', '重庆大学');
-  await selectComboboxValue(page, '按来源筛选', '教务处通知');
+  await page.getByRole('button', { name: '全部来源' }).click();
+  await page.getByRole('button', { name: '展开重庆大学' }).click();
+  await page.getByRole('checkbox', { name: '教务处通知' }).check();
+  await page.getByRole('tab', { name: '发布日期' }).click();
   await page.getByLabel('发布开始日期').fill('2026-10-01');
   await page.getByLabel('发布结束日期').fill('2026-10-31');
-  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  expect(articleRequests).toEqual([]);
+  await page.getByRole('button', { name: '应用筛选' }).click();
   await expect(page.getByText('相关通知 1 条')).toBeVisible();
 
   expect(articleRequests).toEqual([
@@ -64,7 +61,7 @@ test('related search commits combined filters once and separates failure from re
     'href',
     '/reader/related-notice/attachment-1.pdf?page=2',
   );
-  expect(page.locator('.notice-pagination')).toHaveCount(0);
+  await expect(page.locator('.notice-pagination')).toHaveCount(0);
 
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   await searchBox.pressSequentially('不会触发请求', { delay: 20 });
@@ -94,7 +91,7 @@ test('a source-only notice URL keeps its committed source', async ({ page }) => 
   });
 
   await page.goto('/?source=academic');
-  await expect(page.getByRole('combobox', { name: '按来源筛选' })).toContainText('教务处');
+  await expect(page.getByRole('button', { name: '教务处' })).toBeVisible();
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   expect(requests).toEqual(['/api/articles?source=academic']);
 });
@@ -147,4 +144,158 @@ test('related-card links only accept safe same-origin reader destinations', asyn
   );
   await expect(page.getByRole('link', { name: '外部附件' })).toHaveCount(0);
   await expect(page.getByText('外部附件')).toBeVisible();
+});
+
+test('cross-site selection, draft cancellation, removal and browser history preserve filters', async ({ page }) => {
+  await installReadingRoutes(page, { sources });
+  let sessions = 0;
+  const queries: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/session') sessions++;
+    if (url.pathname === '/api/articles') queries.push(url.search);
+  });
+  await page.goto('/');
+  const trigger = page.getByRole('button', { name: '全部来源' });
+  await trigger.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '展开重庆大学' }).click();
+  await dialog.getByRole('checkbox', { name: '教务处通知' }).check();
+  await expect(dialog.getByRole('checkbox', { name: /重庆大学/ })).toHaveAttribute('aria-checked', 'mixed');
+  await dialog.getByRole('searchbox').fill('馆务');
+  await dialog.getByRole('checkbox', { name: '馆务公告' }).check();
+  await dialog.getByRole('tab', { name: '发布日期' }).click();
+  await dialog.getByLabel('发布开始日期').fill('2026-09-01');
+  await dialog.getByRole('tab', { name: /站点和栏目/ }).click();
+  await expect(dialog.getByRole('searchbox')).toHaveValue('馆务');
+  await dialog.getByRole('button', { name: '应用筛选' }).click();
+  const combined = '?source=academic&source=library&from=2026-09-01';
+  await expect.poll(() => queries).toEqual(['', combined]);
+  const applied = page.getByRole('button', { name: '已选 2 个栏目' });
+  await expect(applied).toBeFocused();
+  await applied.click();
+  await dialog.getByRole('button', { name: '清空来源' }).click();
+  await page.keyboard.press('Escape');
+  await expect(applied).toBeFocused();
+  expect(new URL(page.url()).search).toBe(combined);
+  await page.getByRole('button', { name: '移除图书馆' }).click();
+  await expect(page.getByRole('button', { name: '教务处通知' })).toBeVisible();
+  await expect.poll(() => queries.at(-1)).toBe('?site=university&source=academic&from=2026-09-01');
+  await page.goBack();
+  await expect(applied).toBeVisible();
+  await expect.poll(() => queries.at(-1)).toBe(combined);
+  await page.goForward();
+  await expect(page.getByRole('button', { name: '教务处通知' })).toBeVisible();
+  await page.getByRole('button', { name: '移除日期 2026-09-01 起' }).click();
+  await expect.poll(() => queries.at(-1)).toBe('?site=university&source=academic');
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(trigger).toBeVisible();
+  await expect.poll(() => queries.at(-1)).toBe('');
+  expect(sessions).toBe(1);
+});
+
+test('whole sites, partial matches and inclusive date presets on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.clock.setFixedTime(new Date('2026-01-01T16:05:00Z'));
+  await installReadingRoutes(page, { sources });
+  await page.goto('/');
+  await page.getByRole('button', { name: '全部来源' }).click();
+  const dialog = page.getByRole('dialog');
+  const site = dialog.getByRole('checkbox', { name: /重庆大学/ });
+  await dialog.getByRole('searchbox').fill('教务');
+  await site.check();
+  await dialog.getByRole('searchbox').clear();
+  await expect(site).toHaveAttribute('aria-checked', 'mixed');
+  await site.click();
+  await expect(site).toBeChecked();
+  await dialog.getByRole('tab', { name: '发布日期' }).click();
+  const from = dialog.getByLabel('发布开始日期');
+  const to = dialog.getByLabel('发布结束日期');
+  await from.fill('2026-01-02');
+  await to.fill('2025-12-30');
+  await dialog.getByRole('button', { name: '应用筛选' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('结束日期不能早于开始日期');
+  await expect(to).toBeFocused();
+  expect(new URL(page.url()).search).toBe('');
+  await dialog.getByRole('button', { name: '近 7 天' }).click();
+  await expect(from).toHaveValue('2025-12-27');
+  await expect(to).toHaveValue('2026-01-02');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await dialog.getByRole('button', { name: '应用筛选' }).click();
+  await expect(page).toHaveURL(/\?site=university&from=2025-12-27&to=2026-01-02$/);
+  await expect(page.getByRole('button', { name: '近 7 天' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('refresh keeps a visible result until the new response, then presents empty results', async ({ page }) => {
+  const { detail } = await installReadingRoutes(page, { sources });
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/articles?*', async route => {
+    await pending;
+    await route.fulfill({ json: { articles: [], total: 0, page: 1, pageSize: 20 } });
+  });
+  await page.goto('/');
+  const title = page.getByRole('link', { name: detail.article.title });
+  await expect(title).toBeVisible();
+  await page.getByRole('searchbox', { name: '搜索通知' }).fill('未发布的通知');
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  try {
+    await expect(page.getByText('正在更新…')).toBeVisible();
+    await expect(title).toBeVisible();
+    await expect(title).toHaveAttribute('aria-disabled', 'true');
+    const detailRequests: string[] = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === `/api/articles/${detail.article.id}`) {
+        detailRequests.push(request.url());
+      }
+    });
+    // Locator.click waits for aria-disabled to clear. Send a real click now,
+    // while the replacement response is intentionally held back.
+    const box = (await title.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await title.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/q=%E6%9C%AA%E5%8F%91%E5%B8%83%E7%9A%84%E9%80%9A%E7%9F%A5/);
+    expect(detailRequests).toEqual([]);
+  } finally { finish(); }
+  await expect(page.getByText('没有找到匹配通知')).toBeVisible();
+  await expect(title).toHaveCount(0);
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(title).toBeVisible();
+});
+
+test('removing result tags preserves an unsubmitted search draft', async ({ page }) => {
+  const { detail } = await installReadingRoutes(page, { sources });
+  const requests: string[] = [];
+  await page.route('**/api/articles?*', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/api/articles') return route.fallback();
+    requests.push(url.search);
+    await route.fulfill({
+      json: { articles: [detail.article], total: 1, page: 1, pageSize: 20 },
+    });
+  });
+
+  await page.goto('/?q=已提交&source=academic&source=library&from=2026-09-01');
+  const searchBox = page.getByRole('searchbox', { name: '搜索通知' });
+  await expect(page.getByRole('link', { name: detail.article.title })).toBeVisible();
+  await searchBox.fill('尚未提交的新词');
+
+  await page.getByRole('button', { name: '移除日期 2026-09-01 起' }).click();
+  await expect(page).toHaveURL(/q=%E5%B7%B2%E6%8F%90%E4%BA%A4&source=academic&source=library$/);
+  await expect(searchBox).toHaveValue('尚未提交的新词');
+  await page.getByRole('button', { name: '移除教务处通知' }).click();
+  await expect(page).toHaveURL(/q=%E5%B7%B2%E6%8F%90%E4%BA%A4&site=library$/);
+  await expect(searchBox).toHaveValue('尚未提交的新词');
+  await expect.poll(() => requests.at(-1)).toBe('?q=%E5%B7%B2%E6%8F%90%E4%BA%A4&site=library');
+
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await expect(page).toHaveURL(/q=%E5%B0%9A%E6%9C%AA%E6%8F%90%E4%BA%A4%E7%9A%84%E6%96%B0%E8%AF%8D&site=library$/);
+  await expect(searchBox).toHaveValue('尚未提交的新词');
+  await page.goBack();
+  await expect(page).toHaveURL(/q=%E5%B7%B2%E6%8F%90%E4%BA%A4&site=library$/);
+  await expect(searchBox).toHaveValue('已提交');
+  await page.goForward();
+  await expect(searchBox).toHaveValue('尚未提交的新词');
 });

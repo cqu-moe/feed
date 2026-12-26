@@ -35,19 +35,58 @@ function dateTags(from,to){
   return tags;
 }
 
-export async function noticeFilters(params,sources){
-  const site=params.get('site')||'',source=params.get('source')||'';
+// Membership tags are 22 characters each. Bailian allows 700 characters per OR group.
+// D1 always enforces the exact selection, including secondary memberships.
+const maxMemberTags=Math.floor(700/22);
+
+async function exactSourceTags(ids,sources){
+  if(ids.length<=maxMemberTags)return Promise.all(ids.map(id=>memberTag('c',id)));
+
+  // Only complete sites are interchangeable with their columns. An unselected
+  // column could otherwise occupy the whole ranked window before D1 sees it.
+  const selected=new Set(ids),groups=new Map();
+  for(const {siteId,id} of sources){
+    const group=groups.get(siteId)??[];
+    group.push(id);
+    groups.set(siteId,group);
+  }
+  const tags=[];
+  for(const [siteId,columns] of groups){
+    if(siteId&&columns.length>1&&columns.every(id=>selected.has(id))){
+      tags.push(memberTag('s',siteId));
+      for(const id of columns)selected.delete(id);
+    }
+  }
+  for(const id of selected)tags.push(memberTag('c',id));
+  return Promise.all(tags);
+}
+
+export function noticeFilters(params,sources){
+  const site=params.get('site')||'';
+  const sourceIds=[...new Set(params.getAll('source').filter(Boolean))];
   const from=params.get('from')||'',to=params.get('to')||'';
   if((from&&!validDay(from))||(to&&!validDay(to))||(from&&to&&from>to))return {error:'发布日期范围无效'};
-  const selected=source?sources.find(s=>s.id===source):null;
-  if(source&&!selected)return {error:'未知来源'};
-  if(site&&(!sources.some(s=>s.siteId===site)||(selected&&selected.siteId!==site)))return {error:'部门与栏目不匹配'};
-  const sourceIds=source?[source]:site?sources.filter(s=>s.siteId===site).map(s=>s.id):[];
-  const tagGroups=[];
-  if(site)tagGroups.push([await memberTag('s',site)]);
-  if(source)tagGroups.push([await memberTag('c',source)]);
-  if(from||to)tagGroups.push(dateTags(from,to));
-  return {site,source,from,to,sourceIds,tagGroups};
+  const byId=new Map(sources.map(s=>[s.id,s]));
+  const selected=sourceIds.map(id=>byId.get(id));
+  if(selected.some(s=>!s))return {error:'未知来源'};
+  if(site&&(!sources.some(s=>s.siteId===site)||selected.some(s=>s.siteId!==site)))return {error:'部门与栏目不匹配'};
+  const ids=sourceIds.length?sourceIds:site?sources.filter(s=>s.siteId===site).map(s=>s.id):[];
+  return {site,source:sourceIds[0]||'',from,to,sourceIds:ids};
+}
+
+// Build remote tags only for keyword search. Each request ANDs its own
+// column union with the same site and date constraints.
+export async function searchTagBatches({site,source,sourceIds,from,to},sources){
+  const siteTag=site?await memberTag('s',site):null;
+  const sites=siteTag?[[siteTag]]:[];
+  const dates=from||to?[dateTags(from,to)]:[];
+  const tags=source?await exactSourceTags(sourceIds,sources):[];
+  if(!tags.length||(tags.length===1&&tags[0]===siteTag))return [[...sites,...dates]];
+  const batches=[];
+  for(let i=0;i<tags.length;i+=maxMemberTags){
+    batches.push([...sites,tags.slice(i,i+maxMemberTags),...dates]);
+  }
+  return batches;
 }
 
 export function noticeWhere(filters,daySql,dynamic){

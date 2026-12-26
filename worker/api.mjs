@@ -11,14 +11,14 @@ export async function apiRoute(request,env,{admin=false}={}){
   const url=new URL(request.url),path=url.pathname,configuredSources=await createSources(env).all(),dynamic=env.SOURCE_MANAGEMENT_ENABLED==='true';
   if(!['GET','HEAD'].includes(request.method))return json({error:'Method not allowed'},405);
   if(path==='/api/articles'||path==='/api/articles/search'){
-    const filters=await noticeFilters(url.searchParams,configuredSources);
+    const filters=noticeFilters(url.searchParams,configuredSources);
     if(filters.error)return json({error:filters.error},400);
     const query=(url.searchParams.get('q')||'').trim();
     if(path==='/api/articles/search'||(query&&env.BAILIAN_SEARCH_READS==='true')){
       if(!query||[...query].length>100)return json({error:'请输入不超过 100 个字符的搜索词'},400);
       const preview=admin&&path==='/api/articles/search'&&url.searchParams.get('preview')==='1'&&env.BAILIAN_SEARCH_WRITES==='true';
       if(env.BAILIAN_SEARCH_READS!=='true'&&!preview)return json({error:'通知搜索暂未启用'},503);
-      return bailianSearch(env,query,filters);
+      return bailianSearch(env,query,filters,configuredSources);
     }
     const q=query.slice(0,100);
     const page=Math.min(500,Math.max(1,parseInt(url.searchParams.get('page')??'1')||1));

@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import {
   Alert,
   AlertDescription,
@@ -13,7 +13,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@cqu-moe/ui';
-import { Archive, ArrowLeft, Download, ExternalLink, FileText, History } from 'lucide-react';
+import { Archive, ArrowLeft, Download, ExternalLink, FileText, History, Paperclip } from 'lucide-react';
 import {
   parseArticleDetail,
   parseArticleRevisions,
@@ -35,9 +35,10 @@ import {
   isPdf,
   usePageTitle,
 } from './components';
-import { OcrReading } from './ocr-reading';
 import { captureFeedEvent } from './telemetry';
 import { readingParagraphs, TableProse } from './reading-tables';
+
+const OcrReading = lazy(async () => ({ default: (await import('./ocr-reading')).OcrReading }));
 
 type DetailState =
   | Exclude<ReadingRequestState<ArticleDetailResponse>, { kind: 'success' }>
@@ -130,7 +131,7 @@ function attachmentFormat(attachment: Attachment): string {
   return extension?.toUpperCase() ?? attachment.contentType ?? '未知格式';
 }
 
-function accessibleBodyPdf(attachment: Attachment): attachment is ReadablePdfAttachment {
+function isReadablePdf(attachment: Attachment): attachment is ReadablePdfAttachment {
   const saved = new Set(['complete', 'downloaded', 'success']);
   return saved.has(attachment.status.toLowerCase()) && Boolean(attachment.url) && isPdf(attachment);
 }
@@ -149,40 +150,38 @@ function readingDocumentKey(data: ArticleDetailResponse): string {
   ]);
 }
 
-function textUnavailableReason(article: ArticleDetailResponse['article'], paragraphs: string[]): string | null {
-  if (article.ocr?.pages.length) return null;
+function textUnavailableReason(article: ArticleDetailResponse['article'], paragraphs: string[], hasPdf: boolean): string | null {
+  if (article.ocr?.pages.length || article.readingTables.length) return null;
   if (paragraphs.length > 0) return null;
-  if (article.ocr?.status === 'pending') return '正文识别结果仍在准备中，请先阅读原件 PDF。';
-  if (article.ocr?.status === 'failed') return '正文识别未完成，请先阅读原件 PDF。';
-  return '这个版本的正文还没有可提取文字，请先阅读原件 PDF。';
+  if (!hasPdf) return '这个版本没有可读正文，请查看原网页。';
+  if (article.ocr?.status === 'pending') return '正在识别文字，可先阅读 PDF 原件。';
+  if (article.ocr?.status === 'failed') return '文字识别未完成，可阅读 PDF 原件。';
+  return '暂未提取到可读文字，可阅读 PDF 原件。';
 }
 
 function readingDocument(
   data: ArticleDetailResponse,
   selectedBodyPdfId?: string,
 ): {
-  key: string;
   bodyPdfs: Attachment[];
   ordinaryAttachments: Attachment[];
   selectedBodyPdf?: ReadablePdfAttachment;
-  defaultMode: ReadingMode;
   paragraphs: string[];
   textUnavailable: string | null;
 } {
   const bodyPdfs = data.attachments.filter(attachment => attachment.role === 'body-pdf');
   const ordinaryAttachments = data.attachments.filter(attachment => attachment.role !== 'body-pdf');
-  const accessibleBodyPdfs = bodyPdfs.filter(accessibleBodyPdf);
+  const accessibleBodyPdfs = bodyPdfs.filter(isReadablePdf);
   const selectedBodyPdf = accessibleBodyPdfs.find(attachment => attachment.id === selectedBodyPdfId)
     ?? accessibleBodyPdfs[0];
-  const paragraphs = readingParagraphs(data.article.bodyText);
+  const paragraphs = data.article.ocr?.pages.length || data.article.readingTables.length
+    ? [] : readingParagraphs(data.article.bodyText);
   return {
-    key: readingDocumentKey(data),
     bodyPdfs,
     ordinaryAttachments,
     selectedBodyPdf,
-    defaultMode: selectedBodyPdf ? 'original' : 'text',
     paragraphs,
-    textUnavailable: textUnavailableReason(data.article, paragraphs),
+    textUnavailable: textUnavailableReason(data.article, paragraphs, Boolean(selectedBodyPdf)),
   };
 }
 
@@ -190,6 +189,11 @@ export function ArticleDetailPage() {
   const { id = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const selectedRevisionId = params.get('revision') ?? '';
+  const location = useLocation();
+  const listSearch = typeof location.state?.listSearch === 'string' ? location.state.listSearch : '';
+  const restoreKey = typeof location.state?.restoreKey === 'string' ? location.state.restoreKey : '';
+  const listUrl = listSearch ? '/?' + listSearch : '/';
+  useLayoutEffect(() => { window.scrollTo(0, 0); }, [id]);
   const [state, setState] = useState<DetailState>({ kind: 'loading' });
   usePageTitle(state.kind === 'success' ? state.data.article.title : {
     loading: '正在加载通知',
@@ -204,6 +208,9 @@ export function ArticleDetailPage() {
   const [historyReloadKey, setHistoryReloadKey] = useState(0);
   const [readingMode, setReadingMode] = useState<ReadingMode>('text');
   const [selectedBodyPdfId, setSelectedBodyPdfId] = useState<string>();
+  const data = state.kind === 'success' ? state.data : null;
+  const currentDocument = useMemo(() => data && readingDocument(data, selectedBodyPdfId),
+    [data, selectedBodyPdfId]);
   const modeDocumentKey = useRef<string | null>(null);
   const openOperation = useRef<{
     key: string;
@@ -230,11 +237,12 @@ export function ArticleDetailPage() {
     }).then((result) => {
       if (!controller.signal.aborted) {
         if (result.ok) {
-          const nextDocument = readingDocument(result.data);
-          if (modeDocumentKey.current !== nextDocument.key) {
-            modeDocumentKey.current = nextDocument.key;
-            setSelectedBodyPdfId(nextDocument.selectedBodyPdf?.id);
-            setReadingMode(nextDocument.defaultMode);
+          const key = readingDocumentKey(result.data);
+          if (modeDocumentKey.current !== key) {
+            modeDocumentKey.current = key;
+            setSelectedBodyPdfId(undefined);
+            const hasOriginal = result.data.attachments.some(file => file.role === 'body-pdf' && isReadablePdf(file));
+            setReadingMode(hasOriginal ? 'original' : 'text');
           }
         }
         const nextState = readingRequestState(result);
@@ -278,8 +286,8 @@ export function ArticleDetailPage() {
 
   if (state.kind === 'forbidden') return <AccessDeniedState title="这篇通知暂时无法访问" />;
   if (state.kind === 'unauthorized') return <LoginRequiredState />;
-  if (state.kind === 'loading') {
-    return <PageState state="loading" title="正在加载通知" description="正在读取正文、附件和存档信息。" />;
+  if (state.kind === 'loading' || (state.kind === 'success' && state.data.article.id !== id)) {
+    return <PageState state="loading" title="正在加载通知" description="正在读取正文和附件。" />;
   }
   if (state.kind === 'error') {
     return (
@@ -299,7 +307,7 @@ export function ArticleDetailPage() {
         description="它可能尚未采集，或存档链接已发生变化。"
         action={
           <Button asChild variant="outline">
-            <Link to="/">
+            <Link to={listUrl} state={{ restoreKey }}>
               <ArrowLeft aria-hidden="true" />
               返回通知列表
             </Link>
@@ -339,61 +347,79 @@ export function ArticleDetailPage() {
     && Boolean(newestRevision)
     && newestRevision?.state !== 'ready'
     && newestRevision?.id !== currentRevisionId;
-  const currentDocument = readingDocument(state.data, selectedBodyPdfId);
+  if (!currentDocument) return null;
   const { ordinaryAttachments, selectedBodyPdf } = currentDocument;
 
   function selectRevision(revisionId: string | null) {
     const next = new URLSearchParams(params);
     if (revisionId) next.set('revision', revisionId);
     else next.delete('revision');
-    setParams(next, { replace: false });
+    setParams(next, { state: location.state });
   }
 
+  const linked = article.status === 'linked';
+  const hasOriginals = canReadRevision && currentDocument.bodyPdfs.length > 0;
+  const originalOnly = hasOriginals && Boolean(selectedBodyPdf) && currentDocument.textUnavailable !== null;
+  const showModes = hasOriginals && (!originalOnly || currentDocument.bodyPdfs.length > 1);
+  const snapshot = canReadRevision && article.snapshotUrl && (
+    <a className="feed-text-action" href={article.snapshotUrl}>
+      网页快照<ExternalLink aria-hidden="true" />
+    </a>
+  );
   const header = (
     <>
-      <Link className="feed-back-link" to="/">
-        <ArrowLeft aria-hidden="true" />
-        返回通知列表
-      </Link>
-      <header className="feed-reading-header">
-        <PageHeader
-          title={article.title}
-          description={`${article.sourceName} · 发布 ${formatPublicationDate(article.publishedAt)}`}
-        />
-        <a className="feed-reading-source" href={article.url} target="_blank" rel="noreferrer">
-          {article.status === 'linked' ? '阅读微信公众号原文' : '查看原网页'}
-          <ExternalLink aria-hidden="true" />
-        </a>
-      </header>
+      <nav className="feed-reading-toolbar" aria-label="通知操作">
+        <Link className="feed-back-link" to={listUrl} state={{ restoreKey }}>
+          <ArrowLeft aria-hidden="true" />返回通知列表
+        </Link>
+        {!linked && <div className="feed-reading-actions">
+          <Button type="button" variant="ghost" size="sm" data-detail-panel="history" aria-label="历史版本"
+            onClick={() => setOpenPanel('history')}>
+            <History aria-hidden="true" /><span>历史版本</span>
+          </Button>
+          <Button type="button" variant="ghost" size="sm" data-detail-panel="archive" aria-label="存档信息"
+            onClick={() => setOpenPanel('archive')}>
+            <Archive aria-hidden="true" /><span>存档信息</span>
+          </Button>
+        </div>}
+      </nav>
+      <div className="feed-reading-header">
+        <PageHeader title={article.title} />
+        <div className="feed-reading-meta">
+          <span>{article.sourceName}{article.publishedAt && <>
+            {' · '}<time dateTime={article.publishedAt}>发布 {formatPublicationDate(article.publishedAt)}</time>
+          </>}</span>
+          <div>
+            <a className="feed-reading-source" href={article.url} target="_blank" rel="noreferrer">
+              {linked ? '阅读微信公众号原文' : '查看原网页'}<ExternalLink aria-hidden="true" />
+            </a>
+            {!linked && !showModes && snapshot}
+            {!linked && canReadRevision && selectedBodyPdf && (
+              <a className="feed-text-action" target="_blank" rel="noreferrer"
+                href={pdfReaderUrl(article.id, selectedBodyPdf, revision?.id) ?? selectedBodyPdf.url}>
+                单独打开 PDF<ExternalLink aria-hidden="true" />
+              </a>
+            )}
+            {!linked && canReadRevision && ordinaryAttachments.length > 0 && (
+              <a className="feed-text-action" href="#notice-attachments">
+                <Paperclip aria-hidden="true" />附件 {ordinaryAttachments.length}
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
     </>
   );
-  if (article.status === 'linked') return <article className="feed-reading-page">{header}</article>;
+  if (linked) return <article className="feed-reading-page">{header}</article>;
 
   return (
-    <article className="feed-reading-page">
+    <article className="feed-reading-page" data-feed-sensitive>
       {header}
-      <nav className="feed-reading-toolbar" aria-label="通知操作">
-        {canReadRevision && ordinaryAttachments.length > 0 && (
-          <a className="feed-text-action" href="#notice-attachments">
-            附件 {ordinaryAttachments.length}
-          </a>
-        )}
-        <div className="feed-reading-actions">
-          {selectedRevisionId && (
-            <Button type="button" variant="outline" size="sm" onClick={() => selectRevision(null)}>
-              {currentRevisionId ? '返回最新完整版本' : '返回当前版本'}
-            </Button>
-          )}
-          <Button type="button" variant="ghost" size="sm" data-detail-panel="history" onClick={() => setOpenPanel('history')}>
-            <History aria-hidden="true" />
-            历史版本
-          </Button>
-          <Button type="button" variant="ghost" size="sm" data-detail-panel="archive" onClick={() => setOpenPanel('archive')}>
-            <Archive aria-hidden="true" />
-            存档信息
-          </Button>
-        </div>
-      </nav>
+      {selectedRevisionId && (
+        <Button type="button" variant="outline" size="sm" onClick={() => selectRevision(null)}>
+          {currentRevisionId ? '返回最新完整版本' : '返回当前版本'}
+        </Button>
+      )}
 
       {selectedRevision && (
         <p className="feed-revision-context">
@@ -411,7 +437,7 @@ export function ArticleDetailPage() {
         <Alert className="feed-revision-alert">
           <AlertTitle>新版本暂未就绪</AlertTitle>
           <AlertDescription>
-            {newestRevision.readable ? <>新版本有附件暂时缺失。<Link to={`?revision=${newestRevision.id}`}>阅读新版本</Link></> : <>最新观察版本{newestRevision.state === 'blocked' ? '有必需项未完成' : '仍在核对'}，当前继续显示最后一个完整版本。</>}
+            {newestRevision.readable ? <>新版本有附件暂时缺失。<Link state={location.state} to={`?revision=${newestRevision.id}`}>阅读新版本</Link></> : <>最新观察版本{newestRevision.state === 'blocked' ? '有必需项未完成' : '仍在核对'}，当前继续显示最后一个完整版本。</>}
           </AlertDescription>
         </Alert>
       )}
@@ -431,26 +457,23 @@ export function ArticleDetailPage() {
         <Alert className="feed-revision-alert">
           <AlertTitle>此版本附件暂时缺失</AlertTitle>
           <AlertDescription>
-            <Link to={`?revision=${historicalCompleteRevision.id}`}>
+            <Link state={location.state} to={`?revision=${historicalCompleteRevision.id}`}>
               打开已核验的{completeRevisionDirection}完整版本（{formatDateTime(historicalCompleteRevision.observedAt)}）
             </Link>
           </AlertDescription>
         </Alert>
       )}
 
-      {canReadRevision && (
+      {showModes && (
         <nav className="feed-reading-mode" aria-label="阅读方式">
-          <Button
-            type="button"
-            variant={readingMode === 'text' ? 'default' : 'ghost'}
-            size="sm"
-            aria-pressed={readingMode === 'text'}
-            onClick={() => setReadingMode('text')}
-          >
-            正文
-          </Button>
+          {!originalOnly && (
+            <Button type="button" variant={readingMode === 'text' ? 'default' : 'ghost'}
+              size="sm" aria-pressed={readingMode === 'text'} onClick={() => setReadingMode('text')}>
+              正文
+            </Button>
+          )}
           {currentDocument.bodyPdfs.map((attachment, bodyPdfIndex) => {
-            const available = accessibleBodyPdf(attachment);
+            const available = isReadablePdf(attachment);
             const selected = readingMode === 'original' && selectedBodyPdf?.id === attachment.id;
             const compactLabel = currentDocument.bodyPdfs.length === 1
               ? '原件 PDF'
@@ -484,18 +507,11 @@ export function ArticleDetailPage() {
               </Fragment>
             );
           })}
-          {article.snapshotUrl ? (
-            <a className="feed-text-action" href={article.snapshotUrl}>
-              网页快照
-              <ExternalLink aria-hidden="true" />
-            </a>
-          ) : (
-            <span className="feed-reading-mode-warning">此版本尚无网页快照</span>
-          )}
+          {snapshot}
           {currentDocument.bodyPdfs.length > 1 && selectedBodyPdf && (
             <span className="feed-selected-original">当前原件：{selectedBodyPdf.name}</span>
           )}
-          {selectedBodyPdf?.downloadUrl && (
+          {readingMode === 'text' && selectedBodyPdf?.downloadUrl && (
             <a className="feed-reading-source feed-original-download" href={selectedBodyPdf.downloadUrl} download>
               <Download aria-hidden="true" />
               下载原件 PDF
@@ -505,7 +521,7 @@ export function ArticleDetailPage() {
       )}
 
       {canReadRevision && readingMode === 'original' && selectedBodyPdf ? (
-        <BodyPdfView
+        <PdfPreview
           articleId={article.id}
           revisionId={revision?.id}
           attachment={selectedBodyPdf}
@@ -521,6 +537,7 @@ export function ArticleDetailPage() {
         />
       )}
       <AttachmentList
+        key={revision?.id ?? article.id}
         attachments={ordinaryAttachments}
         canRead={canReadRevision}
         articleId={article.id}
@@ -550,6 +567,7 @@ export function ArticleDetailPage() {
         revision={revision ?? selectedRevision}
         canRead={canReadRevision}
         snapshotUrl={canReadRevision ? article.snapshotUrl : partialSnapshot}
+        textStatus={originalOnly ? currentDocument.textUnavailable : null}
         requirements={requirements ?? []}
       />
     </article>
@@ -594,7 +612,7 @@ function HistorySheet({
             <Alert variant="destructive">
               <AlertTitle>需要重新登录</AlertTitle>
               <AlertDescription>
-                版本历史需要重新登录后才能读取；当前正文仍可阅读。
+                重新登录后可查看版本历史，当前正文仍可阅读。
                 <Button asChild size="sm" variant="outline">
                   <a href="/auth/login">
                     <ExternalLink aria-hidden="true" />
@@ -608,7 +626,7 @@ function HistorySheet({
             <Alert variant="destructive">
               <AlertTitle>没有版本历史权限</AlertTitle>
               <AlertDescription>
-                当前账号缺少 feed.access 权益；已打开的通知仍可阅读。
+                当前账号没有查看版本历史的权限，已打开的通知仍可阅读。
                 <Button asChild size="sm" variant="outline">
                   <a href="https://auth.cqu.moe/" target="_blank" rel="noreferrer">
                     <ExternalLink aria-hidden="true" />
@@ -629,7 +647,7 @@ function HistorySheet({
               </AlertDescription>
             </Alert>
           )}
-          {state.kind === 'not-found' && <p>这篇通知还没有版本时间线，将继续使用兼容阅读数据。</p>}
+          {state.kind === 'not-found' && <p>这篇通知还没有版本记录。</p>}
           {state.kind === 'success' && revisions.length === 0 && <p>这篇通知还没有版本历史。</p>}
           {revisions.length > 0 && (
             <ol className="feed-history-list">
@@ -676,7 +694,9 @@ function ArchiveSheet({
   canRead,
   requirements,
   snapshotUrl,
+  textStatus,
 }: {
+  textStatus: string | null;
   snapshotUrl: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -709,6 +729,7 @@ function ArchiveSheet({
               <dt>发布时间</dt>
               <dd>{formatPublicationDate(article.publishedAt)}</dd>
             </div>
+            {textStatus && <div><dt>文字版</dt><dd>{textStatus}</dd></div>}
             <div>
               <dt>存档时间</dt>
               <dd>{formatDateTime(revision?.observedAt ?? article.capturedAt)}</dd>
@@ -721,6 +742,7 @@ function ArchiveSheet({
                 原始通知
               </a>
             </Button>
+            {!snapshotUrl && <p className="feed-reading-empty">此版本尚无网页快照</p>}
             {snapshotUrl && (
               <Button asChild variant="outline">
                 <a href={snapshotUrl} target="_blank" rel="noreferrer">
@@ -764,7 +786,7 @@ function ArchiveSheet({
   );
 }
 
-function ArticleBody({
+const ArticleBody = memo(function ArticleBody({
   article,
   canRead,
   paragraphs,
@@ -781,9 +803,11 @@ function ArticleBody({
 }) {
   if (!canRead) return null;
   if (article.ocr?.pages.length) {
-    return <OcrReading articleId={articleId} revisionId={revisionId} ocr={article.ocr}
-      htmlBody={article.readingTables.length ? <TableProse text={article.ocr.htmlText || article.bodyText}
-        tables={article.readingTables} tablesOnly={!article.ocr.htmlText} /> : undefined} />;
+    return <Suspense fallback={<p role="status">正在加载文字版…</p>}>
+      <OcrReading articleId={articleId} revisionId={revisionId} ocr={article.ocr}
+        htmlBody={article.readingTables.length ? <TableProse text={article.ocr.htmlText || article.bodyText}
+          tables={article.readingTables} tablesOnly={!article.ocr.htmlText} /> : undefined} />
+    </Suspense>;
   }
 
   if (textUnavailable) {
@@ -805,9 +829,9 @@ function ArticleBody({
       )}
     </section>
   );
-}
+});
 
-function BodyPdfView({
+function PdfPreview({
   articleId,
   revisionId,
   attachment,
@@ -818,7 +842,7 @@ function BodyPdfView({
 }) {
   return (
     <iframe
-      className="feed-pdf-frame feed-body-pdf-frame"
+      className={attachment.role === 'body-pdf' ? 'feed-pdf-frame feed-body-pdf-frame' : 'feed-pdf-frame'}
       src={pdfReaderUrl(articleId, attachment, revisionId) ?? attachment.url}
       title={`${attachment.name} PDF 预览`}
     >
@@ -841,10 +865,7 @@ function AttachmentList({
   articleId: string;
   revisionId?: string;
 }) {
-  if (!canRead) return null;
-  if (attachments.length === 0) {
-    return <p className="feed-reading-empty">这篇通知没有附件。</p>;
-  }
+  if (!canRead || attachments.length === 0) return null;
 
   return (
     <section className="feed-attachment-section" id="notice-attachments" aria-labelledby="feed-attachments-title">
@@ -857,7 +878,6 @@ function AttachmentList({
           <AttachmentRow
             key={attachment.id}
             attachment={attachment}
-            canRead={canRead}
             articleId={articleId}
             revisionId={revisionId}
           />
@@ -869,16 +889,16 @@ function AttachmentList({
 
 function AttachmentRow({
   attachment,
-  canRead,
   articleId,
   revisionId,
 }: {
   attachment: Attachment;
-  canRead: boolean;
   articleId: string;
   revisionId?: string;
 }) {
+  const [preview, setPreview] = useState(false);
   const format = attachmentFormat(attachment);
+  const pdf = isReadablePdf(attachment) ? attachment : null;
   return (
     <li className="feed-attachment-row">
       <FileText className="feed-attachment-icon" aria-hidden="true" />
@@ -894,17 +914,14 @@ function AttachmentRow({
           {format} · {attachment.downloadUrl ? formatBytes(attachment.bytes) : '暂时缺失'}
         </p>
       </div>
-      {canRead && attachment.url && isPdf(attachment) && (
-        <iframe
-          className="feed-pdf-frame"
-          src={pdfReaderUrl(articleId, attachment, revisionId) ?? attachment.url}
-          title={`${attachment.name} PDF 预览`}
-        >
-          <p>
-            当前浏览器不支持内嵌 PDF。请
-            <a href={attachment.url}>直接打开 PDF</a>。
-          </p>
-        </iframe>
+      {pdf && (
+        <Button variant="outline" size="sm" type="button" aria-expanded={preview}
+          aria-label={`${preview ? '收起预览' : '预览'} ${attachment.name}`} onClick={() => setPreview(!preview)}>
+          {preview ? '收起预览' : '预览'}
+        </Button>
+      )}
+      {preview && pdf && (
+        <PdfPreview articleId={articleId} revisionId={revisionId} attachment={pdf} />
       )}
     </li>
   );

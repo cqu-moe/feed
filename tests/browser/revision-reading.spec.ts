@@ -118,7 +118,7 @@ test('a reader can trace the loaded current and historical version snapshot', as
   ).toBeVisible({ timeout: 15000 });
 });
 
-test('a web notice exposes its snapshot after text and keeps archive entries distinct', async ({ page }) => {
+test('a web notice opens the text directly with a snapshot link and distinct archive entries', async ({ page }) => {
   const detail = readingDetail('html');
   const expectedSnapshot = detail.article.snapshotUrl;
   await installReadingRoutes(page, {
@@ -129,20 +129,11 @@ test('a web notice exposes its snapshot after text and keeps archive entries dis
   });
   await page.goto(`/articles/${articleId}`);
 
-  const textButton = page.getByRole('button', { name: '正文', exact: true });
+  await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '正文', exact: true })).toHaveCount(0);
   const snapshot = page.getByRole('link', { name: '网页快照', exact: true });
-  await expect(textButton).toBeVisible();
-  await expect(textButton).toHaveAttribute('aria-pressed', 'true');
   await expect(snapshot).toBeVisible();
   await expect(snapshot).toHaveAttribute('href', expectedSnapshot);
-  const order = await page.evaluate(() => {
-    const text = document.querySelector('.feed-reading-mode button');
-    const snapshotLink = Array.from(document.querySelectorAll<HTMLAnchorElement>('a'))
-      .find(link => link.textContent?.includes('网页快照'));
-    if (!text || !snapshotLink) return null;
-    return Number(text.compareDocumentPosition(snapshotLink) & Node.DOCUMENT_POSITION_FOLLOWING) > 0;
-  });
-  expect(order).toBe(true);
 
   await snapshot.focus();
   await expect(snapshot).toBeFocused();
@@ -170,9 +161,10 @@ test('a revision without a snapshot has no fake success link', async ({ page }) 
   await page.goto(`/articles/${articleId}`);
 
   await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toBeVisible();
-  await expect(page.getByText('此版本尚无网页快照')).toBeVisible();
+  await expect(page.getByText('此版本尚无网页快照')).toHaveCount(0);
   await expect(page.getByRole('link', { name: '网页快照', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '存档信息', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '存档信息' }).getByText('此版本尚无网页快照')).toBeVisible();
   await expect(page.getByRole('dialog', { name: '存档信息' }).getByRole('link', { name: '原貌存档' })).toHaveCount(0);
 });
 
@@ -269,7 +261,9 @@ test('changing articles does not display the previous article while the new deta
   await page.goto(`/articles/${nextArticleId}`);
   await expect(page.getByRole('heading', { level: 1, name: currentDetail.article.title })).toHaveCount(0);
   await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toHaveCount(0);
-  await expect(page.getByText('正在加载通知')).toBeVisible();
+  const loading = page.getByRole('status').filter({ hasText: '正在加载通知' });
+  await expect(loading.getByRole('heading', { name: '正在加载通知', level: 2 })).toBeVisible();
+  await expect(loading).toContainText('正在读取正文和附件。');
   await expect(page.getByRole('heading', { level: 1, name: nextDetail.article.title })).toBeVisible({
     timeout: 10000,
   });
@@ -332,7 +326,7 @@ test('history session expiry keeps the notice readable and offers login recovery
   await page.getByRole('button', { name: '历史版本' }).click();
   const sheet = page.getByRole('dialog', { name: '历史版本' });
   await expect(sheet.getByText('需要重新登录', { exact: true })).toBeVisible();
-  await expect(sheet.getByText('版本历史需要重新登录后才能读取；当前正文仍可阅读。')).toBeVisible();
+  await expect(sheet.getByText('重新登录后可查看版本历史，当前正文仍可阅读。')).toBeVisible();
   await expect(sheet.getByRole('link', { name: '重新登录' })).toHaveAttribute('href', '/auth/login');
   await expect(page.getByText('请根据学校要求开展优异生培养工作。')).toBeVisible();
 });
@@ -345,7 +339,7 @@ test('history permission failure keeps the notice readable and explains access r
   await page.getByRole('button', { name: '历史版本' }).click();
   const sheet = page.getByRole('dialog', { name: '历史版本' });
   await expect(sheet.getByText('没有版本历史权限')).toBeVisible();
-  await expect(sheet.getByText('当前账号缺少 feed.access 权益；已打开的通知仍可阅读。')).toBeVisible();
+  await expect(sheet.getByText('当前账号没有查看版本历史的权限，已打开的通知仍可阅读。')).toBeVisible();
   await expect(sheet.getByRole('link', { name: '前往 auth.cqu.moe' })).toHaveAttribute(
     'href',
     'https://auth.cqu.moe/',
