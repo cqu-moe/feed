@@ -216,6 +216,42 @@ test('zoom and window resizing keep the reading anchor inside the reader', async
   expect(pageOverflow).toBe(0);
 });
 
+test('fit-width keeps the last page when widening a viewport that also shows the previous page', async ({ page }) => {
+  const desktop = { width: 1488, height: 954 };
+  const a4 = { width: 595.32, height: 841.92 };
+  await page.setViewportSize(desktop);
+  await installReadingRoutes(page, { kind: 'pdf', pdf: makePdf([a4, a4]) });
+  const url = `/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf?page=2`;
+  await page.goto(url);
+  const second = page.locator('.pdfViewer .page[data-page-number="2"]');
+  await expect(page.getByText('PDF PAGE 2', { exact: true })).toBeInViewport();
+  const historyLength = await page.evaluate(() => history.length);
+  const navigations: string[] = [];
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) navigations.push(new URL(frame.url()).search);
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(second).toBeInViewport({ ratio: 0.99 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="1"]')).toBeInViewport();
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await page.setViewportSize(desktop);
+  await expect.poll(async () => (await second.boundingBox())!.width).toBeGreaterThan(1400);
+  await expect(page.getByText('PDF PAGE 2', { exact: true })).toBeInViewport();
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await expect(page).toHaveURL(url);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  expect(navigations).not.toContain('?page=1');
+
+  // Reflowing within a page should retain PDF.js's own scroll position.
+  await page.mouse.move(600, 420);
+  await page.mouse.wheel(0, 400);
+  await expect.poll(async () => (await second.boundingBox())!.y).toBeLessThan(-300);
+  await page.setViewportSize({ width: 1200, height: 860 });
+  await expect.poll(async () => (await second.boundingBox())!.width).toBeLessThanOrEqual(1200);
+  expect((await second.boundingBox())!.y).toBeLessThan(-200);
+});
+
 test('page deep links normalize safely, support browser history, refresh, and original download', async ({ page }) => {
   const pdf = mixedLongPdf();
   await installReadingRoutes(page, { kind: 'pdf', pdf });

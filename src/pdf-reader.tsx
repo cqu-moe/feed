@@ -96,7 +96,9 @@ function ArchivedPdf({ file, articleId, revisionId }: { file: string; articleId:
     linkService.setViewer(pdf);
     const task = pdfjs.getDocument({ ...options, url: file });
 
+    let fittingWidth = false;
     function syncPage() {
+      if (fittingWidth) return;
       // Back already changed the browser URL while the list loader is pending.
       if (window.location.pathname !== pathname) return;
       const search = `?page=${pdf.currentPageNumber}`;
@@ -118,7 +120,19 @@ function ArchivedPdf({ file, articleId, revisionId }: { file: string; articleId:
       });
     }, { signal });
     window.addEventListener('resize', () => {
-      if (pdf.currentScaleValue === 'page-width') pdf.currentScaleValue = 'page-width';
+      if (pdf.currentScaleValue === 'page-width') {
+        // PDF.js anchors scaling to the first visible page, which may just be
+        // the tail of the previous page. Keep transient changes out of history.
+        const current = pdf.currentPageNumber;
+        fittingWidth = true;
+        try {
+          pdf.currentScaleValue = 'page-width';
+          // Assigning even the same page would discard the in-page offset.
+          if (pdf.currentPageNumber !== current) pdf.currentPageNumber = current;
+        } finally {
+          fittingWidth = false;
+        }
+      }
       pdf.update();
     }, { signal });
 
