@@ -79,9 +79,13 @@
 @container (width < 48rem) {
   .notice-tools { flex-basis: 100%; }
   .notice-filter-trigger { flex: 1; max-width: none; }
+  .notice-filter-trigger[data-multiple],
+  .notice-filter-trigger[data-multiple] + .notice-filter-trigger { flex-basis: auto; }
 }
 
-@container (width < 22rem) {
+@container (width < 24rem) {
+  .notice-filter-trigger { padding-inline: var(--space-2); }
+  .notice-filter-trigger[data-multiple] > svg:first-child,
   .notice-filter-trigger > svg:last-child { display: none; }
 }
 
@@ -117,24 +121,38 @@
 @media (max-width: 32rem) {
   .notice-result-meta { flex-wrap: wrap; }
   .notice-tags { max-width: 100%; }
+  .notice-source-tag { display: none; }
   .notice-result-meta > button { margin-inline-start: auto; }
 }
 
 .notice-filter-dialog {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
+  max-height: calc(100vh - var(--space-6));
   max-height: calc(100dvh - var(--space-6));
-  overflow: auto;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.notice-filter-tabs {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
 }
 
 .notice-filter-body {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   gap: var(--space-3);
   margin-block-start: var(--space-2);
 }
 
 .notice-filter-body[hidden] { display: none; }
+.notice-filter-switch,
 .notice-filter-body > input { flex-shrink: 0; }
 .notice-filter-body [role='alert'] {
   margin: 0;
@@ -142,10 +160,17 @@
   color: var(--destructive);
 }
 
+.notice-filter-dates,
 .notice-tree {
-  height: clamp(8rem, 42dvh, 24rem);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.notice-tree {
+  /* Keep the visually hidden fieldset legends inside the tree's scroll area. */
+  position: relative;
+  min-height: 0;
+  height: clamp(8rem, 42dvh, 24rem);
   scrollbar-gutter: stable;
 }
 
@@ -191,6 +216,29 @@
   justify-content: space-between;
   padding-top: var(--space-3);
   border-top: 1px solid var(--border);
+}
+
+@media (max-height: 28rem) {
+  .notice-filter-dialog {
+    gap: var(--space-2);
+    padding-block: var(--space-3);
+    max-height: calc(100dvh - var(--space-3));
+  }
+  .notice-filter-body { margin-block-start: 0; gap: var(--space-2); }
+  .notice-filter-actions { padding-top: var(--space-2); }
+}
+
+/* The tab labels double as the heading on short landscape screens. */
+@media (min-width: 24rem) and (max-height: 28rem) {
+  .notice-filter-dialog { grid-template-rows: minmax(0, 1fr) auto; }
+  .notice-filter-heading { position: absolute; clip-path: inset(50%); }
+  .notice-filter-switch { margin-inline-end: var(--space-12); }
+}
+
+@media (max-height: 18rem) {
+  /* When the search field would crowd out the last row, scroll them together. */
+  .notice-filter-body { overflow-y: auto; overscroll-behavior: contain; }
+  .notice-tree { flex: none; height: auto; overflow: visible; }
 }
 
 .notice-presets {

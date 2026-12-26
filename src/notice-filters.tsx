@@ -14,6 +14,17 @@ function selectedIds(filters: Filters, sites: CatalogSite[]) {
   return sites.find(site => site.id === filters.site)?.items.map(item => item.source.id) ?? [];
 }
 
+function sourceSummary({ site, sources }: Filters, catalog: SourceCatalog) {
+  if (!sources.length) {
+    if (!site) return '全部来源';
+    return catalog.sites.find(group => group.id === site)?.name ?? '已选站点';
+  }
+  if (sources.length === 1) return catalog.getFilterLabel(sources[0]);
+  const selected = new Set(sources);
+  const siteCount = catalog.sites.filter(group => group.items.some(item => selected.has(item.source.id))).length;
+  return siteCount ? `${siteCount} 个站点 · ${sources.length} 个栏目` : `已选 ${sources.length} 个栏目`;
+}
+
 function selection(ids: string[], sites: CatalogSite[]): Pick<Filters, 'site' | 'sources'> {
   if (!ids.length) return { site: '', sources: [] };
   const group = sites.find(site => ids.every(id => site.items.some(item => item.source.id === id)));
@@ -136,10 +147,7 @@ export function NoticeFilters({ filters, catalog, loading, onApply }: FilterProp
     if (error && tab === 'date') endDate.current?.focus();
   }, [error, tab]);
   const selected = selectedIds(draft, sites);
-  const current = selectedIds(filters, sites);
-  const site = sites.find(group => group.id === filters.site);
-  const summary = filters.sources.length === 0 ? site?.name || (filters.site ? '已选站点' : '全部来源')
-    : current.length === 1 ? catalog.getFilterLabel(current[0]) : `已选 ${current.length} 个栏目`;
+  const summary = sourceSummary(filters, catalog);
   const range = rangeLabel(filters);
   const presetDays = range && matchingPreset(filters);
   const rangeSummary = presetDays ? (presetDays === 1 ? '今天' : `近 ${presetDays} 天`) : range;
@@ -164,7 +172,7 @@ export function NoticeFilters({ filters, catalog, loading, onApply }: FilterProp
   return (
     <>
       <Button type="button" variant="outline" className="notice-filter-trigger" aria-haspopup="dialog"
-        title={summary} onClick={e => open('sources', e.currentTarget)}>
+        data-multiple={filters.sources.length > 1 || undefined} title={summary} onClick={e => open('sources', e.currentTarget)}>
         <ListFilter aria-hidden="true" /><span>{summary}</span><ChevronDown aria-hidden="true" />
       </Button>
       <Button type="button" variant="outline" className="notice-filter-trigger" aria-haspopup="dialog"
@@ -175,12 +183,12 @@ export function NoticeFilters({ filters, catalog, loading, onApply }: FilterProp
       <Dialog open={tab !== null} onOpenChange={open => { if (!open) setTab(null); }}>
         <DialogContent className="notice-filter-dialog" data-feed-sensitive
           onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
-          <DialogHeader>
+          <DialogHeader className="notice-filter-heading">
             <DialogTitle>筛选通知</DialogTitle>
             <DialogDescription className="sr-only">可跨站点选择多个栏目，按发布日期限定范围。</DialogDescription>
           </DialogHeader>
-          <Tabs value={tab ?? 'sources'} onValueChange={v => setTab(v as FilterTab)}>
-            <TabsList variant="line" aria-label="筛选条件">
+          <Tabs className="notice-filter-tabs" value={tab ?? 'sources'} onValueChange={v => setTab(v as FilterTab)}>
+            <TabsList className="notice-filter-switch" variant="line" aria-label="筛选条件">
               <TabsTrigger value="sources">站点和栏目{selected.length ? ` (${selected.length})` : ''}</TabsTrigger>
               <TabsTrigger value="date">发布日期{draft.from || draft.to ? ' · 已选' : ''}</TabsTrigger>
             </TabsList>
@@ -189,7 +197,7 @@ export function NoticeFilters({ filters, catalog, loading, onApply }: FilterProp
                 <SourceTree sites={sites} selected={selected} onChange={ids =>
                   setDraft({ ...draft, ...selection(ids, sites) })} />}
             </TabsContent>
-            <TabsContent value="date" className="notice-filter-body">
+            <TabsContent value="date" className="notice-filter-body notice-filter-dates">
               <div className="notice-presets">
                 {[1, 7, 30].map(days => {
                   const preset = recentDays(days);
@@ -231,22 +239,24 @@ export function FilterTags({ filters, catalog, onApply }: Omit<FilterProps, 'loa
   const sites = catalog.sites;
   const range = rangeLabel(filters);
   const showDate = range && !matchingPreset(filters);
-  if (filters.sources.length < 2 && !showDate) return null;
   const ids = filters.sources;
+  if (ids.length < 2 && !showDate) return null;
   const selected = new Set(ids);
   const tags = ids.length < 2 ? [] : sites.flatMap(site => {
     const chosen = site.items.filter(item => selected.has(item.source.id));
     if (chosen.length === site.items.length) return [{ name: site.name, items: chosen }];
     return chosen.map(item => ({ name: catalog.getFilterLabel(item.source.id), items: [item] }));
   });
+  // Show quick removals only when they represent the complete selection.
+  const showTags = tags.length > 0 && tags.length <= 3;
+  if (!showTags && !showDate) return null;
   return (
     <div className="notice-tags">
-      {tags.slice(0, 3).map(({ name, items }) => <Button type="button" variant="secondary" size="sm"
+      {showTags && tags.map(({ name, items }) => <Button type="button" variant="secondary" size="sm" className="notice-source-tag"
         key={items[0].source.id} aria-label={`移除${name}`}
         onClick={() => onApply({ ...filters, ...selection(ids.filter(id => !items.some(item => item.source.id === id)), sites) })}>
         <span>{name}</span><X aria-hidden="true" />
       </Button>)}
-      {tags.length > 3 && <span>另有 {tags.length - 3} 项</span>}
       {showDate && <Button type="button" variant="secondary" size="sm" aria-label={`移除日期 ${range}`}
         onClick={() => onApply({ ...filters, from: '', to: '' })}>
         <span>{range}</span><X aria-hidden="true" />

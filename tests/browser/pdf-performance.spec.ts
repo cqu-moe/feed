@@ -1,4 +1,5 @@
 import { articleId, expect, installReadingRoutes, makePdf, revisionId, test } from './fixtures';
+import type { Locator } from '@playwright/test';
 
 function mixedLongPdf() {
   return makePdf(Array.from({ length: 120 }, (_, index) => ({
@@ -119,8 +120,31 @@ test('compact zoom controls restore fit-to-width and support keyboard navigation
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });
 
+async function expectTouchToolbar(toolbar: Locator) {
+  // Check the resting controls before tapping can scroll a clipped button into view.
+  await expect.poll(() => toolbar.evaluate(element => ({
+    excess: element.scrollWidth - element.clientWidth,
+    buttons: [...element.querySelectorAll('button,a')].map(button => {
+      const { left, right, width, height } = button.getBoundingClientRect();
+      return left >= 0 && right <= innerWidth && width >= 44 && height >= 44;
+    }),
+  }))).toEqual({ excess: 0, buttons: [true, true, true, true, true, true] });
+}
+
 test.describe('narrow touch reader', () => {
   test.use({ hasTouch: true, viewport: { width: 320, height: 640 } });
+  test('the download stays fully visible across phone toolbar breakpoints', async ({ page }) => {
+    await installReadingRoutes(page, { kind: 'pdf', pdf: mixedLongPdf() });
+    await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf?page=120`);
+    const toolbar = page.getByRole('toolbar');
+    await expect(toolbar.getByText('120 / 120')).toBeVisible();
+    for (const width of [415, 416, 430, 440, 479, 480, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expectTouchToolbar(toolbar);
+    }
+    await expect(toolbar.getByText('120 / 120')).toBeVisible();
+  });
+
   test('embedded controls are reachable without horizontal scrolling', async ({ page }) => {
     await installReadingRoutes(page, { kind: 'pdf', pdf: mixedLongPdf() });
     await page.goto(`/articles/${articleId}`);
@@ -130,14 +154,7 @@ test.describe('narrow touch reader', () => {
     await expect(frame.getByText('1 / 120')).toBeVisible();
     await frame.getByRole('button', { name: '下一页' }).tap();
     await expect(frame.getByText('2 / 120')).toBeVisible();
-    // Measure the resting hit areas after the button's pressed animation settles.
-    await expect.poll(() => toolbar.evaluate(element => ({
-      excess: element.scrollWidth - element.clientWidth,
-      buttons: [...element.querySelectorAll('button,a')].map(button => {
-        const { left, right, width, height } = button.getBoundingClientRect();
-        return left >= 0 && right <= innerWidth && width >= 44 && height >= 44;
-      }),
-    }))).toEqual({ excess: 0, buttons: [true, true, true, true, true, true] });
+    await expectTouchToolbar(toolbar);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 });

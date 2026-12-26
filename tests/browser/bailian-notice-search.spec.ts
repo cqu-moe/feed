@@ -171,7 +171,7 @@ test('cross-site selection, draft cancellation, removal and browser history pres
   await dialog.getByRole('button', { name: '应用筛选' }).click();
   const combined = '?source=academic&source=library&from=2026-09-01';
   await expect.poll(() => queries).toEqual(['', combined]);
-  const applied = page.getByRole('button', { name: '已选 2 个栏目' });
+  const applied = page.getByRole('button', { name: '2 个站点 · 2 个栏目' });
   await expect(applied).toBeFocused();
   await applied.click();
   await dialog.getByRole('button', { name: '清空来源' }).click();
@@ -192,6 +192,79 @@ test('cross-site selection, draft cancellation, removal and browser history pres
   await expect(trigger).toBeVisible();
   await expect.poll(() => queries.at(-1)).toBe('');
   expect(sessions).toBe(1);
+});
+
+test.describe('mobile notice filters', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  // WebKit rounds intersections of centered dialogs by a fraction of a pixel.
+  const fullyVisible = { ratio: 0.999 };
+  const columns = Array.from({ length: 4 }, (_, site) =>
+    Array.from({ length: 9 }, (_, index) => ({
+      ...sources[0], id: `s${site}-${index}`, siteId: `s${site}`, siteName: `学院 ${site}`,
+      name: `学院 ${site} · 学生工作 · 通知公告 ${index}`,
+    }))).flat();
+  const query = new URLSearchParams({ q: '学生证补办' });
+  for (const column of columns) {
+    if (!column.id.endsWith('-0')) query.append('source', column.id);
+  }
+
+  test('the tree scrolls on its own and both tabs keep their actions on screen', async ({ page }) => {
+    await installReadingRoutes(page, { sources: columns });
+    await page.goto('/?' + query);
+    await page.getByRole('button', { name: /32 个栏目/ }).tap();
+    const dialog = page.getByRole('dialog');
+    const tree = dialog.locator('.notice-tree');
+    const apply = dialog.getByRole('button', { name: '应用筛选' });
+    await expect(tree.getByRole('checkbox')).toHaveCount(40);
+    for (const [width, height] of [[390, 844], [844, 390], [568, 320], [320, 568]]) {
+      await page.setViewportSize({ width, height });
+      // A tap auto-scrolls. Check the scroll owner and the visible footer first.
+      await expect.poll(() => dialog.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+      await expect(apply).toBeInViewport(fullyVisible);
+      await expect(dialog.getByRole('button', { name: '清空来源' })).toBeInViewport(fullyVisible);
+      await tree.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await expect(tree.getByRole('checkbox').last()).toBeInViewport(fullyVisible);
+      await expect(dialog.getByRole('searchbox')).toBeInViewport(fullyVisible);
+      await dialog.getByRole('tab', { name: /发布日期/ }).tap();
+      await expect(apply).toBeInViewport(fullyVisible);
+      await dialog.getByRole('tab', { name: /站点和栏目/ }).tap();
+    }
+    // With the browser chrome taking up most of the height, the search field
+    // and the tree share the scrolling panel. The actions still stay outside.
+    await page.setViewportSize({ width: 690, height: 248 });
+    await tree.getByRole('checkbox').last().scrollIntoViewIfNeeded();
+    await expect(tree.getByRole('checkbox').last()).toBeInViewport(fullyVisible);
+    await expect(apply).toBeInViewport(fullyVisible);
+    await apply.tap();
+    await expect(dialog).toBeHidden();
+    expect(new URL(page.url()).searchParams.getAll('source')).toEqual(query.getAll('source'));
+  });
+
+  test('a large selection leaves room for the first result and can be edited by site', async ({ page }) => {
+    const { detail } = await installReadingRoutes(page, { sources: columns });
+    await page.goto('/?' + query);
+    const summary = page.getByRole('button', { name: '4 个站点 · 32 个栏目' });
+    for (const width of [320, 390, 416]) {
+      await page.setViewportSize({ width, height: 568 });
+      await expect(summary).toBeVisible();
+      await expect(page.getByRole('button', { name: /^移除学院/ })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: detail.article.title })).toBeInViewport(fullyVisible);
+      const labels = page.locator('.notice-filter-trigger > span');
+      await expect(labels).toHaveCount(2);
+      expect(await labels.evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth))).toBe(true);
+    }
+    await summary.tap();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('searchbox').fill('学院 3');
+    await dialog.getByRole('checkbox', { name: '学院 3 · 学生工作 · 通知公告 1' }).uncheck();
+    await dialog.getByRole('button', { name: '应用筛选' }).tap();
+    await expect(page.getByRole('button', { name: '4 个站点 · 31 个栏目' })).toBeVisible();
+    expect(new URL(page.url()).searchParams.getAll('source')).toEqual(
+      query.getAll('source').filter(id => id !== 's3-1'));
+    await page.goBack();
+    await expect(summary).toBeVisible();
+  });
 });
 
 test('whole sites, partial matches and inclusive date presets on a narrow screen', async ({ page }) => {
