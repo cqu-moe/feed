@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import {
@@ -14,6 +14,7 @@ import {
   useRouteError,
   useRouteLoaderData,
   type LoaderFunctionArgs,
+  type RouteObject,
   type ShouldRevalidateFunction,
 } from 'react-router';
 import {
@@ -28,9 +29,10 @@ import {
   toast,
 } from '@cqu-moe/ui';
 import { BellPlus, House, RefreshCw, UserRound } from 'lucide-react';
-import { parseSession, requestJson, type Session } from './api';
+import { parseArticleDetail, parseSession, requestJson, type Session } from './api';
 import { AccessDeniedState, AdminDeniedState, FeedBrand, LoginRequiredState, LogoutButton, safeNext, usePageTitle } from './components';
-import { AccessPage, AccountPage, LoginPage, SourcesPage } from './pages';
+import { isRecord } from '../shared/json-record.mjs';
+import { LoadingFeed } from './loading-feed';
 import {
   initFeedTelemetry,
   markFeedSessionReady,
@@ -41,10 +43,16 @@ import {
 import '@cqu-moe/theme/styles.css';
 import '@cqu-moe/ui/styles.css';
 import './styles.css';
+import { ArticlesPage } from './notices';
 
-const PdfReader = lazy(() => import('./pdf-reader'));
+async function pdfRoute() {
+  const { default: PdfReader } = await import('./pdf-reader');
+  return { element: <><TelemetryRoute /><PdfReader /></> };
+}
 
-type RootLoader = { session: Session };
+type RootLoader = { session: Session; home?: { key: string; data: unknown } };
+const shell = { headers: { 'X-Feed-View': 'shell' } };
+const accountPath = /^\/account\/*$/i;
 
 function confirmSession(session: Session, startedAt: number): void {
   // The parent already owns session events for embedded readers. Start
@@ -57,38 +65,68 @@ function confirmSession(session: Session, startedAt: number): void {
   }
 }
 
-function loginRedirect() {
-  const current = window.location.pathname + window.location.search;
-  return `/login?next=${encodeURIComponent(current)}`;
+function loginRedirect(request: Request) {
+  // A loader can redirect before the browser has committed the destination.
+  const { pathname, search } = new URL(request.url);
+  return `/login?next=${encodeURIComponent(pathname + search)}`;
 }
 
-async function loadAuthenticatedSession(): Promise<RootLoader> {
+async function loadAuthenticatedSession({ request }: LoaderFunctionArgs): Promise<RootLoader> {
   const startedAt = performance.now();
-  const result = await requestJson('/api/session', parseSession);
-  if (!result.ok) throw new Response(null, { status: result.status });
-  if (!result.data.authenticated) throw redirect(loginRedirect());
-  confirmSession(result.data, startedAt);
-  return { session: result.data };
+  const { pathname, search } = new URL(request.url);
+  const home = pathname === '/' && !search;
+  const result = await requestJson(home ? '/api/session?view=home' : '/api/session', value => {
+    const session = parseSession(value);
+    return {
+      session,
+      home: home && session.entitled
+        ? { key: crypto.randomUUID(), data: isRecord(value) ? value.home : undefined }
+        : undefined,
+    };
+  }, {
+    signal: request.signal,
+    headers: accountPath.test(pathname) || home ? {} : shell.headers,
+  });
+  if (!result.ok) throw new Response(null, { status: result.status || 503 });
+  if (!result.data.session.authenticated) throw redirect(loginRedirect(request));
+  confirmSession(result.data.session, startedAt);
+  return result.data;
 }
 
-async function loadProtectedSession(): Promise<RootLoader> {
+// On a click in the mounted list, start the live, authorized read alongside
+// the detail chunk. Direct entries still wait for session refresh to finish.
+function openNotice({ request, params }: LoaderFunctionArgs) {
+  const id = params.id;
+  if (window.location.pathname !== '/' || !id || new URL(request.url).search) return null;
+  // React Router can abort before mount. After that the page owns cancellation.
+  const controller = new AbortController();
+  request.signal.addEventListener('abort', () => controller.abort(), { once: true, signal: controller.signal });
+  return {
+    id, controller, startedAt: performance.now(),
+    result: requestJson('/api/articles/' + encodeURIComponent(id), parseArticleDetail, {
+      signal: controller.signal, headers: { 'X-Feed-View': 'detail' },
+    }),
+  };
+}
+
+async function loadProtectedSession({ request }: LoaderFunctionArgs): Promise<RootLoader> {
   const startedAt = performance.now();
-  const result = await requestJson('/api/session', parseSession);
+  const result = await requestJson('/api/session', parseSession, shell);
   if (!result.ok) throw new Response(null, { status: result.status });
-  if (!result.data.authenticated) throw redirect(loginRedirect());
+  if (!result.data.authenticated) throw redirect(loginRedirect(request));
   confirmSession(result.data, startedAt);
   if (!result.data.entitled) {
-    const current = window.location.pathname + window.location.search;
-    throw redirect(`/access?returnTo=${encodeURIComponent(current)}`);
+    const { pathname, search } = new URL(request.url);
+    throw redirect(`/access?returnTo=${encodeURIComponent(pathname + search)}`);
   }
   return { session: result.data };
 }
 
-async function loadAdminSession(): Promise<RootLoader> {
+async function loadAdminSession({ request }: LoaderFunctionArgs): Promise<RootLoader> {
   const startedAt = performance.now();
-  const result = await requestJson('/api/session', parseSession);
+  const result = await requestJson('/api/session', parseSession, shell);
   if (!result.ok) throw new Response(null, { status: result.status });
-  if (!result.data.authenticated) throw redirect(loginRedirect());
+  if (!result.data.authenticated) throw redirect(loginRedirect(request));
   confirmSession(result.data, startedAt);
   if (!result.data.admin) throw new Response(null, { status: 403 });
   return { session: result.data };
@@ -96,7 +134,7 @@ async function loadAdminSession(): Promise<RootLoader> {
 
 async function loadLogin({ request }: LoaderFunctionArgs) {
   const startedAt = performance.now();
-  const result = await requestJson('/api/session', parseSession);
+  const result = await requestJson('/api/session', parseSession, shell);
   if (!result.ok) return null;
   if (!result.data.authenticated) return null;
   confirmSession(result.data, startedAt);
@@ -105,14 +143,14 @@ async function loadLogin({ request }: LoaderFunctionArgs) {
   throw redirect(next);
 }
 
-async function loadAccess() {
+async function loadAccess({ request }: LoaderFunctionArgs) {
   const startedAt = performance.now();
-  const result = await requestJson('/api/session', parseSession);
+  const result = await requestJson('/api/session', parseSession, shell);
   if (!result.ok) throw new Response(null, { status: result.status });
-  if (!result.data.authenticated) throw redirect(loginRedirect());
+  if (!result.data.authenticated) throw redirect(loginRedirect(request));
   confirmSession(result.data, startedAt);
   if (result.data.entitled) {
-    throw redirect(safeNext(new URL(window.location.href).searchParams.get('returnTo')));
+    throw redirect(safeNext(new URL(request.url).searchParams.get('returnTo')));
   }
   return { session: result.data };
 }
@@ -123,10 +161,22 @@ const revalidateSession: ShouldRevalidateFunction = ({
   currentUrl, nextUrl, formMethod, defaultShouldRevalidate,
 }) => {
   const path = currentUrl.pathname;
+  if (accountPath.test(nextUrl.pathname) && !accountPath.test(path)) return true;
+  // A new visit must not reuse the previous home's private loader data.
+  if (path !== '/' && nextUrl.pathname === '/' && !nextUrl.search) return true;
+  if (!formMethod && ((path === '/' && nextUrl.pathname.startsWith('/articles/'))
+    || (path.startsWith('/articles/') && nextUrl.pathname === '/'))) return false;
   if (!formMethod && path === nextUrl.pathname && currentUrl.search !== nextUrl.search
     && (path === '/' || path.startsWith('/articles/') || path.startsWith('/reader/'))) return false;
   return defaultShouldRevalidate;
 };
+
+function NoticeListRoute() {
+  const { session, home } = useRouteLoaderData('feed-root') as RootLoader;
+  if (!session.entitled) return <AccessDeniedState />;
+  // Reset list state on a fresh home response, never on individual filter edits.
+  return <ArticlesPage key={home?.key} entry={home?.data} />;
+}
 
 function Layout() {
   const { session } = useLoaderData() as RootLoader;
@@ -251,11 +301,7 @@ function NotFound() {
   );
 }
 
-function LoadingFeed() {
-  return <PageState state="loading" title="正在打开 CQU Feed" description="正在确认登录状态。" />;
-}
-
-const router = createBrowserRouter([
+const routes: RouteObject[] = [
   {
     HydrateFallback: LoadingFeed,
     path: '/admin/tasks', loader: loadAdminSession,
@@ -279,7 +325,7 @@ const router = createBrowserRouter([
     path: '/reader/:articleId/revisions/:revisionId/:filename',
     loader: loadProtectedSession,
     shouldRevalidate: revalidateSession,
-    element: <><TelemetryRoute /><Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}><PdfReader /></Suspense></>,
+    lazy: pdfRoute,
     errorElement: <><TelemetryRoute /><RouteError /></>,
   },
   {
@@ -287,21 +333,27 @@ const router = createBrowserRouter([
     path: '/reader/:id/:filename',
     loader: loadProtectedSession,
     shouldRevalidate: revalidateSession,
-    element: <><TelemetryRoute /><Suspense fallback={<p role="status">正在加载 PDF 阅读器…</p>}><PdfReader /></Suspense></>,
+    lazy: pdfRoute,
     errorElement: <><TelemetryRoute /><RouteError /></>,
   },
   {
     HydrateFallback: LoadingFeed,
     path: '/login',
     loader: loadLogin,
-    element: <><TelemetryRoute /><LoginPage /></>,
-    errorElement: <><TelemetryRoute /><LoginPage /></>,
+    lazy: async () => {
+      const { LoginPage } = await import('./landing');
+      return { element: <><TelemetryRoute /><LoginPage /></> };
+    },
+    ErrorBoundary: RouteError,
   },
   {
     HydrateFallback: LoadingFeed,
     path: '/access',
     loader: loadAccess,
-    element: <><TelemetryRoute /><AccessPage /></>,
+    lazy: async () => {
+      const { AccessPage } = await import('./pages');
+      return { element: <><TelemetryRoute /><AccessPage /></> };
+    },
     errorElement: <><TelemetryRoute /><AccessDeniedState /></>,
   },
   {
@@ -313,19 +365,28 @@ const router = createBrowserRouter([
     element: <Layout />,
     errorElement: <RouteError />,
     children: [
-      { index: true, lazy: async () => ({ Component: (await import('./notices')).ArticlesPage }) },
-      { path: 'articles/:id', lazy: async () => ({ Component: (await import('./article-detail')).ArticleDetailPage }) },
-      { path: 'sources', element: <SourcesPage /> },
+      { index: true, Component: NoticeListRoute },
+      { path: 'articles/:id', loader: openNotice, lazy: async () => ({ Component: (await import('./article-detail')).ArticleDetailPage }) },
+      { path: 'sources', lazy: async () => ({ Component: (await import('./pages')).SourcesPage }) },
       { path: 'subscriptions', lazy: async () => ({ Component: (await import('./subscriptions')).SubscriptionsPage }) },
-      { path: 'account', element: <AccountPage /> },
+      { path: 'account', lazy: async () => ({ Component: (await import('./pages')).AccountPage }) },
       { path: '*', element: <NotFound /> },
     ],
   },
-]);
+];
 
-createRoot(document.getElementById('root')!).render(
-  <ThemeProvider>
-    <RouterProvider router={router} />
-    <Toaster />
-  </ThemeProvider>,
-);
+async function mountFeed() {
+  // The static loading state is already visible. Give the browser a chance to
+  // process input between evaluating the bundle and mounting the router.
+  const scheduler = (window as Window & { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  await (scheduler?.yield?.() ?? new Promise<void>(resolve => setTimeout(resolve, 0)));
+  const router = createBrowserRouter(routes);
+  createRoot(document.getElementById('root')!).render(
+    <ThemeProvider>
+      <RouterProvider router={router} />
+      <Toaster />
+    </ThemeProvider>,
+  );
+}
+
+void mountFeed();

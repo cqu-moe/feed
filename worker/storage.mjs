@@ -8,7 +8,11 @@ export function parseRange(header,size){
   end=Math.min(end,size-1);return {offset:start,length:end-start+1};
 }
 export async function serveObject(request,env,key,{name,type,download=false}={}){
-  const head=await env.ARCHIVE.head(key);if(!head)return json({error:'文件暂不可用'},404);
+  // A full R2 GET already includes its own size, content type and ETag.
+  // HEAD and ranges still need metadata before validating the requested bytes.
+  const full=request.method==='GET'&&!request.headers.has('range');
+  const head=full?await env.ARCHIVE.get(key):await env.ARCHIVE.head(key);
+  if(!head)return json({error:'文件暂不可用'},404);
   const headers=new Headers({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Accept-Ranges':'bytes','ETag':head.httpEtag});
   let range;
   try{range=parseRange(request.headers.get('if-range')&&request.headers.get('if-range')!==head.httpEtag?null:request.headers.get('range'),head.size);}
@@ -17,7 +21,7 @@ export async function serveObject(request,env,key,{name,type,download=false}={})
   headers.set('Content-Length',String(range?.length??head.size));
   if(name)headers.set('Content-Disposition',`${download?'attachment':'inline'}; filename="file"; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g,'%27')}`);
   if(range)headers.set('Content-Range',`bytes ${range.offset}-${range.offset+range.length-1}/${head.size}`);
-  const object=request.method==='HEAD'?null:await env.ARCHIVE.get(key,range?{range}:undefined);
+  const object=full?head:request.method==='HEAD'?null:await env.ARCHIVE.get(key,range?{range}:undefined);
   return new Response(object?.body??null,{status:range?206:200,headers});
 }
 export async function serveSnapshot(env,article,{files:versionFiles=null,fileReferences=[],revisionId=null}={}){

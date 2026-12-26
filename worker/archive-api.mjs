@@ -5,12 +5,13 @@ import {serveObject,serveSnapshot} from './storage.mjs';
 export async function archiveRoute(request,env){
   if(env.ARCHIVE_READS_ENABLED!=='true')return null;
   const url=new URL(request.url),path=url.pathname;
+  const includeHistory=request.headers.get('X-Feed-View')==='detail';
   const history=/^\/api\/articles\/([a-f0-9]{24})\/revisions$/.exec(path);
   if(history)return json({revisions:await listRevisions(env,history[1])});
   const version=/^\/api\/articles\/([a-f0-9]{24})\/revisions\/([a-f0-9]{24})(?:\/(snapshot|screenshot|files\/(attachment-\d+\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|bin))))?$/.exec(path);
   if(version){
     const [,articleId,revisionId,artifact,filename]=version;
-    if(!artifact){const detail=await readRevision(env,articleId,revisionId);return detail?json(detail):json({error:'版本不存在'},404);}
+    if(!artifact){const detail=await readRevision(env,articleId,revisionId,{history:includeHistory});return detail?json(detail):json({error:'版本不存在'},404);}
     const object=await revisionArtifact(env,articleId,revisionId,{filename,kind:artifact});
     if(!object)return json({error:'版本产物尚未保存'},404);
     // A verified snapshot is usable while an unrelated attachment or OCR is pending.
@@ -30,8 +31,8 @@ export async function archiveRoute(request,env){
   if(current){
     const article=await env.DB.prepare('SELECT latest_ready_revision_id,latest_observed_revision_id,prefix FROM articles WHERE id=?').bind(current[1]).first();
     if(!article)return json({error:'通知不存在'},404);
-    if(article.latest_ready_revision_id)return json(await readRevision(env,current[1],article.latest_ready_revision_id,{current:true}));
-    if(article.latest_observed_revision_id)return json(await readRevision(env,current[1],article.latest_observed_revision_id));
+    if(article.latest_ready_revision_id)return json(await readRevision(env,current[1],article.latest_ready_revision_id,{current:true,history:includeHistory}));
+    if(article.latest_observed_revision_id)return json(await readRevision(env,current[1],article.latest_observed_revision_id,{history:includeHistory}));
     return null;
   }
   return null;

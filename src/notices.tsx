@@ -69,7 +69,19 @@ function noticeExcerpt(article: ArticleListItem) {
   return excerpt.startsWith(article.title) ? excerpt.slice(article.title.length).trim() : excerpt;
 }
 
-export function ArticlesPage() {
+function initialHome(value: unknown) {
+  if (value === undefined) return null;
+  try {
+    const list = parseArticleList(value);
+    if (list.page !== 1 || list.searchKind) return null;
+    return { list, sources: parseSources(value) };
+  } catch {
+    // A rolling deployment can still use the independent reading endpoints.
+    return null;
+  }
+}
+
+export function ArticlesPage({ entry }: { entry: unknown }) {
   usePageTitle('重大通知存档');
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -83,8 +95,12 @@ export function ArticlesPage() {
   const committedPage = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
   const search = searchParams(committedQuery, filters, committedPage).toString();
   const input = useRef<HTMLInputElement>(null);
-  const [sourceState, setSourceState] = useState<SourceState>({ kind: 'loading' });
-  const [listState, setListState] = useState<ArticleListState>({ kind: 'loading' });
+  const [home] = useState(() => !location.search ? initialHome(entry) : null);
+  const initialList = useRef(Boolean(home));
+  const [sourceState, setSourceState] = useState<SourceState>(() => home
+    ? { kind: 'success', data: home.sources } : { kind: 'loading' });
+  const [listState, setListState] = useState<ArticleListState>(() => home
+    ? { kind: 'success', data: home.list, search } : { kind: 'loading' });
   const [sourceReloadKey, setSourceReloadKey] = useState(0);
   const [listReloadKey, setListReloadKey] = useState(0);
   const searchOperation = useRef<{
@@ -107,18 +123,25 @@ export function ArticlesPage() {
   }, [listState]);
 
   useEffect(() => {
+    if (home && !sourceReloadKey) return;
     const controller = new AbortController();
-    setSourceState({ kind: 'loading' });
-    requestJson('/api/sources', parseSources, { signal: controller.signal }).then((result) => {
+    if (sourceReloadKey) setSourceState({ kind: 'loading' });
+    requestJson('/api/sources', parseSources, {
+      signal: controller.signal, headers: { 'X-Feed-View': 'catalog' },
+    }).then((result) => {
       if (!controller.signal.aborted) setSourceState(readingRequestState(result));
     });
     return () => controller.abort();
-  }, [sourceReloadKey]);
+  }, [home, sourceReloadKey]);
 
   useEffect(() => {
+    if (initialList.current) {
+      initialList.current = false;
+      return;
+    }
     const controller = new AbortController();
     if (searchOperation.current?.search !== search) searchOperation.current = null;
-    setListState(current => current.kind === 'success' ? current : { kind: 'loading' });
+    setListState(current => current.kind === 'success' || current.kind === 'loading' ? current : { kind: 'loading' });
     const suffix = search ? '?' + search : '';
     requestJson(`/api/articles${suffix}`, parseArticleList, { signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) {

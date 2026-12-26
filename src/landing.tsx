@@ -4,6 +4,8 @@ import {
 } from '@cqu-moe/ui';
 import { ArrowDown, ArrowRight, ArrowUp, Bell, ChevronDown, CircleHelp, Files, Search } from 'lucide-react';
 import campusPost from './campus-post.webp';
+import { useSearchParams } from 'react-router';
+import { safeNext, usePageTitle } from './components';
 import { connectFlight } from './landing-flight';
 import './landing.css';
 
@@ -98,7 +100,15 @@ function Envelope() {
   );
 }
 
-export function FeedLanding({ loginHref }: { loginHref: string }) {
+export function LoginPage() {
+  usePageTitle('登录');
+  const [params] = useSearchParams();
+  const next = safeNext(params.get('next'));
+
+  return <FeedLanding loginHref={`/auth/login?next=${encodeURIComponent(next)}`} />;
+}
+
+function FeedLanding({ loginHref }: { loginHref: string }) {
   const page = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => connectFlight(page.current!), []);
   return (

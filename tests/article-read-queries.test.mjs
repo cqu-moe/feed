@@ -24,7 +24,7 @@ function fixture(t,status){
 
   // Record rows at the database boundary, before any caller can slice them.
   const rowsRead=[];
-  const DB={prepare(sql){
+  const DB={batch:statements=>statements.map(statement=>statement.all()),prepare(sql){
     const statement=db.prepare(sql);
     return {bind(...args){
       return {

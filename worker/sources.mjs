@@ -13,6 +13,23 @@ import {articleId,clampedInteger,cleanError,cutoffDate,sha,ValidationError} from
 const sourceSelect=`SELECT s.*,${scheduledDiscoveryAtSql()} AS scheduled_discovery_at,st.name AS site_name,st.origin AS site_origin,st.enabled AS site_enabled
   FROM sources s JOIN sites st ON st.id=s.site_id`;
 
+// The reader needs the ordered directory, not task schedules, validation logs
+// or crawl configuration. Keep the same primary and secondary memberships.
+export async function readerSources(env){
+  if(env.SOURCE_MANAGEMENT_ENABLED==='true'){
+    try{
+      const rows=await env.DB.prepare(`SELECT s.id,s.site_id AS siteId,st.name AS siteName,s.name,
+          COALESCE(st.origin,s.url) AS url,s.last_run_at AS lastRunAt,
+          (SELECT COUNT(*) FROM article_sources x WHERE x.source_id=s.id) AS articleCount
+        FROM sources s JOIN sites st ON st.id=s.site_id ORDER BY st.origin,s.id`).all();
+      return rows.results;
+    }catch(error){
+      if(!/no such column|no such table/i.test(String(error)))throw error;
+    }
+  }
+  return staticSources.map(({id,siteId,name,url})=>({id,siteId,siteName:name,name,url,lastRunAt:null,articleCount:0}));
+}
+
 export function createSources(env,{now=()=>Date.now(),scrape}={}){
   const timestamp=()=>{const value=now();return value instanceof Date?value.getTime():value;};
 

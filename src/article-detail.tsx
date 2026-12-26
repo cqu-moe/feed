@@ -1,5 +1,5 @@
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router';
+import { Link, useLoaderData, useLocation, useParams, useSearchParams } from 'react-router';
 import {
   Alert,
   AlertDescription,
@@ -20,6 +20,7 @@ import {
   requestJson,
   readingRequestState,
   type ReadingRequestState,
+  type ApiResult,
   type ArticleDetailResponse,
   type ArticleRevisionsResponse,
   type Attachment,
@@ -187,6 +188,9 @@ function readingDocument(
 
 export function ArticleDetailPage() {
   const { id = '' } = useParams();
+  const entry = useRef(useLoaderData() as {
+    id: string; controller: AbortController; startedAt: number; result: Promise<ApiResult<ArticleDetailResponse>>;
+  } | null);
   const [params, setParams] = useSearchParams();
   const selectedRevisionId = params.get('revision') ?? '';
   const location = useLocation();
@@ -202,13 +206,15 @@ export function ArticleDetailPage() {
     unauthorized: '登录已过期',
     'not-found': '未找到这篇通知',
   }[state.kind]);
-  const [revisionState, setRevisionState] = useState<RevisionListState>({ kind: 'loading' });
+  const [separateHistory, setSeparateHistory] = useState<RevisionListState>({ kind: 'loading' });
   const [openPanel, setOpenPanel] = useState<DetailPanel>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [historyReloadKey, setHistoryReloadKey] = useState(0);
   const [readingMode, setReadingMode] = useState<ReadingMode>('text');
   const [selectedBodyPdfId, setSelectedBodyPdfId] = useState<string>();
   const data = state.kind === 'success' ? state.data : null;
+  const revisionState: RevisionListState = data?.history ? { kind: 'success', data: data.history } : separateHistory;
+  const needsHistory = data?.article.id === id && data.article.status !== 'linked' && !data.history;
   const currentDocument = useMemo(() => data && readingDocument(data, selectedBodyPdfId),
     [data, selectedBodyPdfId]);
   const modeDocumentKey = useRef<string | null>(null);
@@ -220,7 +226,9 @@ export function ArticleDetailPage() {
   } | null>(null);
 
   useEffect(() => {
-    const controller = new AbortController();
+    const pending = !selectedRevisionId && entry.current?.id === id ? entry.current : null;
+    entry.current = null;
+    const controller = pending?.controller ?? new AbortController();
     setState((current) => current.kind === 'success' && current.data.article.id === id
       ? { ...current, historical: current.historical, transitioningTo: selectedRevisionId }
       : { kind: 'loading' });
@@ -228,13 +236,14 @@ export function ArticleDetailPage() {
     const previous = openOperation.current;
     openOperation.current = previous?.key === operationKey
       ? { ...previous, attemptId: crypto.randomUUID(), startedAt: performance.now() }
-      : { key: operationKey, id: crypto.randomUUID(), attemptId: crypto.randomUUID(), startedAt: performance.now() };
+      : { key: operationKey, id: crypto.randomUUID(), attemptId: crypto.randomUUID(), startedAt: pending?.startedAt ?? performance.now() };
     const detailPath = selectedRevisionId
       ? `/api/articles/${encodeURIComponent(id)}/revisions/${encodeURIComponent(selectedRevisionId)}`
       : `/api/articles/${encodeURIComponent(id)}`;
-    requestJson(detailPath, parseArticleDetail, {
-      signal: controller.signal,
-    }).then((result) => {
+    const detail = pending?.result ?? requestJson(detailPath, parseArticleDetail, {
+      signal: controller.signal, headers: { 'X-Feed-View': 'detail' },
+    });
+    detail.then((result) => {
       if (!controller.signal.aborted) {
         if (result.ok) {
           const key = readingDocumentKey(result.data);
@@ -274,15 +283,16 @@ export function ArticleDetailPage() {
   }, [id, selectedRevisionId, reloadKey]);
 
   useEffect(() => {
+    if (!needsHistory) return;
     const controller = new AbortController();
-    setRevisionState({ kind: 'loading' });
+    setSeparateHistory({ kind: 'loading' });
     requestJson(`/api/articles/${encodeURIComponent(id)}/revisions`, parseArticleRevisions, {
       signal: controller.signal,
     }).then((result) => {
-      if (!controller.signal.aborted) setRevisionState(readingRequestState(result));
+      if (!controller.signal.aborted) setSeparateHistory(readingRequestState(result));
     });
     return () => controller.abort();
-  }, [id, historyReloadKey]);
+  }, [needsHistory, id, historyReloadKey]);
 
   if (state.kind === 'forbidden') return <AccessDeniedState title="这篇通知暂时无法访问" />;
   if (state.kind === 'unauthorized') return <LoginRequiredState />;

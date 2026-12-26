@@ -51,6 +51,19 @@ test('FEED02 real archive search reading and PDF history', async ({ app, screen,
   }
   await expect(browser.locator('html')).toHaveAttribute('data-theme', 'dark');
 
+  await expect(screen.getByLabel('搜索通知')).toBeVisible();
+  const cachePolicies = await browser.evaluate(async () => {
+    const script = document.querySelector<HTMLScriptElement>('script[type=module][src]')!;
+    const theme = document.querySelector<HTMLScriptElement>('script[src*="theme-init-"]')!;
+    return Promise.all([location.pathname, script.src, theme.src, '/api/session?view=home'].map(async path => {
+      const response = await fetch(path);
+      await response.arrayBuffer();
+      return response.headers.get('cache-control');
+    }));
+  });
+  const immutable = 'public, max-age=31536000, immutable';
+  expect(cachePolicies).toEqual(['no-cache', immutable, immutable, 'no-store']);
+
   await screen.getByLabel('搜索通知').fill('FEED02 网页通知唯一关键词');
   await screen.getByLabel('搜索通知').press('Enter');
   await expect(screen.getByRole('heading', { level: 2, name: 'FEED02 网页通知（当前完整版本）' })).toBeVisible();
@@ -361,6 +374,9 @@ test('FEED02 archive failures recover without fake content and denial is immedia
   await expect(screen.getByText('REAL PDF PAGE ONE', { exact: true })).toBeVisible({ timeout: 15000 });
 
   await control('set-entitlements', { userId: process.env.FEED_E2E_OWNER_ID, access: false, limit: 3 });
+  const deniedHome = await rawFetch(browser, '/api/session?view=home');
+  expect(JSON.parse(deniedHome.text).entitled).toBe(false);
+  expect('home' in JSON.parse(deniedHome.text)).toBe(false);
   const deniedDetail = await rawFetch(browser, `/api/articles/${webArticleId}`);
   const deniedFile = await rawFetch(browser, `/api/articles/${pdfArticleId}/revisions/${pdfCurrentRevisionId}/files/attachment-1.pdf`);
   const deniedSnapshot = await rawFetch(browser, `/api/articles/${pdfArticleId}/revisions/${pdfCurrentRevisionId}/snapshot`);

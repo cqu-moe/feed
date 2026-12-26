@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
+import {serveObject} from '../worker/storage.mjs';
 
 let mf,db,bucket;
 const id='1234567890abcdef12345678',second='abcdef1234567890abcdef12';
@@ -22,6 +23,25 @@ before(async()=>{
   await bucket.put('snapshot',`<html><head><meta http-equiv="refresh" content="0;url=/auth/logout"><script>alert(1)</script></head><body onload="alert(2)"><form action="/submit"><h1>通知正文</h1><iframe data-feed-pdf="attachment-1.pdf" src="https://school/old.pdf" srcdoc="evil" sandbox="allow-popups allow-top-navigation-by-user-activation" width="700"></iframe><iframe src="/auth/login"></iframe><a href="javascript:alert(3)" onclick="evil()">bad</a></form></body></html>`);
 });
 after(async()=>{await mf?.dispose();});
+test('full protected files take one R2 read, while ranges and HEAD retain metadata checks',async()=>{
+  const calls=[];
+  const metadata={size:5,httpEtag:'"test-etag"',httpMetadata:{contentType:'application/pdf'}};
+  const env={ARCHIVE:{
+    async head(){calls.push('head');return metadata;},
+    async get(key,options){calls.push(options?.range??'get');return {...metadata,body:options?.range?'PDF':'%PDF-'};},
+  }};
+  const read=init=>serveObject(new Request('https://feed.test/api/files/example',init),env,'file');
+  const full=await read();
+  assert.equal(await full.text(),'%PDF-');
+  assert.equal(full.headers.get('cache-control'),'private, no-store');
+  assert.deepEqual(calls.splice(0),['get']);
+  const range=await read({headers:{Range:'bytes=1-3'}});
+  assert.equal(range.status,206);
+  assert.equal(await range.text(),'PDF');
+  assert.deepEqual(calls.splice(0),['head',{offset:1,length:3}]);
+  assert.equal((await read({method:'HEAD'})).body,null);
+  assert.deepEqual(calls,['head']);
+});
 test('Chinese title/body search, source filtering and literal short queries',async()=>{
   for(const [query,source,expected] of [['优异生','',[id]],['材料','jwc',[id]],['奖学金','',[second,id]],['%','',[id]],["\" OR 1=1 --",'',[]]]){
     const r=await mf.dispatchFetch('https://feed.test/api/articles?'+new URLSearchParams({q:query,source}));

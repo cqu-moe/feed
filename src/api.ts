@@ -151,6 +151,7 @@ export type RevisionRequirement = {
 export type ArticleDetailResponse = {
   article: ArticleDetail;
   attachments: Attachment[];
+  history?: ArticleRevisionsResponse;
   revision?: ArticleRevision;
   requirements?: RevisionRequirement[];
 };
@@ -891,8 +892,18 @@ export function parseArticleDetail(value: unknown): ArticleDetailResponse {
     ...(value.article.ocr === undefined ? {} : { ocr: parseOcr(value.article.ocr) }),
   };
 
+  let history: ArticleRevisionsResponse | undefined;
+  if (value.revisions !== undefined) {
+    try {
+      const parsed = parseArticleRevisions(value);
+      if (parsed.revisions.every(item => item.articleId === article.id)) history = parsed;
+    } catch {
+      // The separately retryable history endpoint is still available.
+    }
+  }
   return {
     article,
+    history,
     attachments: parsedAttachments,
     ...(value.revision === undefined || value.revision === null ? {} : { revision: parseRevision(value.revision) }),
     ...(value.requirements === undefined || value.requirements === null

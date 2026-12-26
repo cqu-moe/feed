@@ -154,28 +154,50 @@ const revisionColumns=`r.id,r.article_id AS articleId,r.revision_no AS revisionN
 const iso=value=>value===null?null:new Date(value).toISOString();
 const presentRevision=row=>({...row,readable:!!row.readable,observedAt:iso(row.observedAt),readyAt:iso(row.readyAt)});
 
+function historyStatement(env,articleId){
+  return env.DB.prepare(`SELECT ${revisionColumns} FROM article_revisions r JOIN articles a ON a.id=r.article_id WHERE r.article_id=? ORDER BY r.revision_no DESC`).bind(articleId);
+}
+
 export async function listRevisions(env,articleId){
-  const rows=await env.DB.prepare(`SELECT ${revisionColumns} FROM article_revisions r JOIN articles a ON a.id=r.article_id WHERE r.article_id=? ORDER BY r.revision_no DESC`).bind(articleId).all();
+  const rows=await historyStatement(env,articleId).all();
   return rows.results.map(presentRevision);
 }
-export async function readRevision(env,articleId,revisionId,{current=false}={}){
-  const row=await env.DB.prepare(`SELECT ${revisionColumns},r.published_at AS publishedAt,r.diagnostics_json AS diagnostics,
-      a.source_id AS sourceId,s.name AS sourceName,a.url,r.source_metadata_json AS sourceMetadata
-    FROM article_revisions r JOIN articles a ON a.id=r.article_id JOIN sources s ON s.id=a.source_id
-    WHERE r.id=? AND r.article_id=?`).bind(revisionId,articleId).first();
+export async function readRevision(env,articleId,revisionId,{current=false,history=false}={}){
+  const statements=[
+    env.DB.prepare(`SELECT ${revisionColumns},r.published_at AS publishedAt,
+        a.source_id AS sourceId,s.name AS sourceName,a.url,r.source_metadata_json AS sourceMetadata
+      FROM article_revisions r JOIN articles a ON a.id=r.article_id JOIN sources s ON s.id=a.source_id
+      WHERE r.id=? AND r.article_id=?`).bind(revisionId,articleId),
+    env.DB.prepare(`SELECT q.slot_key AS slotKey,q.kind,q.required,q.state,q.filename,q.name,q.original_url AS originalUrl,
+        q.fetched_at AS fetchedAt,q.error_code AS error,q.object_hash AS objectHash,o.r2_key AS objectKey,o.byte_size AS bytes,o.media_type AS contentType,
+        q.input_hash AS inputHash,q.derived_output_id AS derivedOutputId
+      FROM revision_requirements q LEFT JOIN artifact_objects o ON o.sha256=q.object_hash WHERE q.revision_id=? ORDER BY q.slot_key`)
+      .bind(revisionId),
+  ];
+  if(current)statements.push(env.DB.prepare(`SELECT readable_text,ocr_result_hash AS ocrResultHash,ocr_model AS ocrModel,
+    ocr_updated_at AS ocrUpdatedAt FROM article_read_models WHERE article_id=? AND revision_id=?`).bind(articleId,revisionId));
+  if(history)statements.push(historyStatement(env,articleId));
+  let result;
+  try{
+    result=await env.DB.batch(statements);
+  }catch(error){
+    // History is optional. If its query failed, keep the current read usable
+    // and let the reader retry the independent history endpoint.
+    if(!history)throw error;
+    return readRevision(env,articleId,revisionId,{current});
+  }
+  const row=result[0].results[0],rows=result[1];
   if(!row)return null;
-  const rows=await env.DB.prepare(`SELECT q.slot_key AS slotKey,q.kind,q.required,q.state,q.filename,q.name,q.original_url AS originalUrl,
-      q.fetched_at AS fetchedAt,q.error_code AS error,q.object_hash AS objectHash,o.r2_key AS objectKey,o.byte_size AS bytes,o.media_type AS contentType,
-      q.input_hash AS inputHash,q.derived_output_id AS derivedOutputId
-    FROM revision_requirements q LEFT JOIN artifact_objects o ON o.sha256=q.object_hash WHERE q.revision_id=? ORDER BY q.slot_key`)
-    .bind(revisionId).all();
+  const model=current?result[2].results[0]:null;
   const readable=!!row.readable,base=`/api/articles/${articleId}/revisions/${revisionId}`;
-  let bodyText='';
-  if(readable)bodyText=await frozenRevisionBody(env,rows.results);
-  const model=current?await env.DB.prepare(`SELECT readable_text,ocr_result_hash AS ocrResultHash,ocr_model AS ocrModel,
-      ocr_updated_at AS ocrUpdatedAt FROM article_read_models WHERE article_id=? AND revision_id=?`).bind(articleId,revisionId).first():null;
-  if(model&&readable)bodyText=model.readable_text;
-  const ocr=await revisionOcr(env,rows.results,model);
+  // Validate the archived body even when a projected text is available. Never
+  // serve a projection for a missing original, or reuse OCR across requests.
+  const [body,entries]=await Promise.all([
+    readable?revisionBody(env,rows.results,model):'',
+    readable?frozenOcrEntries(env,rows.results):undefined,
+  ]);
+  const bodyText=!model&&entries?.length?applyOcrEntries(body,entries):body;
+  const ocr=await revisionOcr(env,rows.results,model,entries);
   const {tableMarkupHash}=JSON.parse(row.sourceMetadata);
   // Older captures and migrated versions predate the compact markup hint.
   const tableKey=tableMarkupHash===undefined?rows.results.find(item=>item.kind==='snapshot')?.objectKey
@@ -187,17 +209,24 @@ export async function readRevision(env,articleId,revisionId,{current=false}={}){
     error:item.error,role:item.kind==='body_pdf'?'body-pdf':'attachment',originalUrl:item.originalUrl,
     url:readable&&item.state==='fulfilled'&&item.objectKey?`${base}/files/${item.filename}`:null,downloadUrl:readable&&item.state==='fulfilled'&&item.objectKey?`${base}/files/${item.filename}?download=1`:null}));
   const revision=presentRevision(Object.fromEntries(Object.keys({id:1,articleId:1,revisionNo:1,title:1,state:1,readable:1,observedAt:1,readyAt:1,changeKind:1,missingCount:1}).map(key=>[key,row[key]])));
-  return {revision,requirements:rows.results.map(({objectHash,objectKey,...item})=>({...item,fetchedAt:iso(item.fetchedAt)})),
+  return {revision,...(history?{revisions:result.at(-1).results.map(presentRevision)}:{}),requirements:rows.results.map(({objectHash,objectKey,...item})=>({...item,fetchedAt:iso(item.fetchedAt)})),
     article:{id:articleId,title:row.title,sourceId:row.sourceId,sourceName:row.sourceName,url:row.url,publishedAt:row.publishedAt,
       capturedAt:revision.observedAt,status:row.state==='ready'?'complete':'partial',attachmentCount:attachments.length,excerpt:readingExcerpt(bodyText),bodyText,bodyHtml:null,...(readingTables.length?{readingTables}:{}),...(ocr?{ocr}:{}),
       error:readable?null:`${row.missingCount} 项必要内容尚未完成`,
       snapshotUrl:rows.results.some(item=>item.kind==='snapshot'&&item.state==='fulfilled'&&item.objectKey&&item.bytes>0)?`${base}/snapshot`:null,screenshotUrl:readable&&rows.results.some(item=>item.kind==='screenshot'&&item.state==='fulfilled'&&item.objectKey)?`${base}/screenshot`:null},attachments};
 }
 
-async function frozenRevisionBody(env,requirements){
+async function revisionBody(env,requirements,model){
   const body=requirements.find(item=>item.kind==='body');
   if(!body?.objectKey)throw new Error('Ready revision body is missing');
-  let text=await(await env.ARCHIVE.get(body.objectKey)).text();
+  if(model){
+    if(!await env.ARCHIVE.head(body.objectKey))throw new Error('Ready revision body is missing');
+    return model.readable_text;
+  }
+  return (await env.ARCHIVE.get(body.objectKey)).text();
+}
+
+async function frozenOcrEntries(env,requirements){
   const entries=[];
   for(const requirement of requirements.filter(item=>item.kind==='body_ocr')){
     if(requirement.state!=='fulfilled'||!requirement.objectHash)continue;
@@ -208,10 +237,10 @@ async function frozenRevisionBody(env,requirements){
     entries.push({slotKey:requirement.slotKey,inputHash:requirement.inputHash,resultHash:requirement.objectHash,
       filename:requirement.filename,model:output.model??null,updatedAt:output.createdAt??null,pages:output.pages});
   }
-  return entries.length?applyOcrEntries(text,entries):text;
+  return entries;
 }
 
-export async function revisionOcr(env,requirements,projection=null){
+export async function revisionOcr(env,requirements,projection=null,frozen){
   const rows=requirements.filter(item=>item.kind==='body_ocr');
   if(!rows.length)return null;
   if(rows.some(item=>item.state!=='fulfilled'||!item.objectHash))return {status:'pending',model:env.PDF_OCR_MODEL??'textin-xparse-auto',htmlText:'',pages:[],updatedAt:null};
@@ -231,18 +260,11 @@ export async function revisionOcr(env,requirements,projection=null){
         source:page.source==='native'?'native':'ocr',markdown:String(page.markdown??page.text??''),text:String(page.text??'')})),
       updatedAt:projection.ocrUpdatedAt??output.createdAt??null};
   }
-  const pages=[];
+  const entries=frozen??await frozenOcrEntries(env,rows);
   let model=env.PDF_OCR_MODEL??'textin-xparse-auto',updatedAt=null;
-  const entries=[];
-  for(const requirement of rows){
-    const object=await env.ARCHIVE.get(archiveObjectKey(requirement.objectHash));
-    if(!object)throw new Error('Frozen OCR result is unavailable');
-    const output=await object.json();
-    if(output?.inputHash!==requirement.inputHash||!Array.isArray(output.pages))throw new Error('Frozen OCR identity is invalid');
-    model=output.model??model;
-    updatedAt=output.createdAt??updatedAt;
-    entries.push({slotKey:requirement.slotKey,inputHash:requirement.inputHash,resultHash:requirement.objectHash,
-      filename:requirement.filename,model:output.model??null,updatedAt:output.createdAt??null,pages:output.pages});
+  for(const entry of entries){
+    model=entry.model??model;
+    updatedAt=entry.updatedAt??updatedAt;
   }
   return {status:'complete',model,htmlText:'',pages:flattenOcrEntries(entries),updatedAt};
 }

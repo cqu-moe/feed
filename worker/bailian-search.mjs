@@ -101,12 +101,16 @@ export async function bailianSearch(env,query,filters,sources){
     const docs=await lookupSearchDocuments(env,[...hits.keys()]);
     const cards=await relatedArticleCards(env,filters,[...new Set(docs.map(d=>d.articleId))]);
     const articles=[...linked];
-    for(const {hit,doc,card} of rankNotices(query,hits,docs,cards)){
-      const content=clean(hit.content)||hit.content.trim();
-      const {quote,display}=excerpt(content,query);
-      const match=await sourceLink(env,doc,content,quote);
-      articles.push({...card,excerpt:display,match});
-      if(articles.length===articlePageSize)break;
+    // Rank before truncation. Read evidence only for the final page, keeping
+    // title priority and provider order even when R2 finishes out of order.
+    const matches=rankNotices(query,hits,docs,cards).slice(0,articlePageSize-linked.length);
+    const concurrency=4;
+    for(let i=0;i<matches.length;i+=concurrency){
+      articles.push(...await Promise.all(matches.slice(i,i+concurrency).map(async({hit,doc,card})=>{
+        const content=clean(hit.content)||hit.content.trim();
+        const {quote,display}=excerpt(content,query);
+        return {...card,excerpt:display,match:await sourceLink(env,doc,content,quote)};
+      })));
     }
     console.info(JSON.stringify({event:'bailian_search',outcome:'ok',results:articles.length}));
     return results(articles);
