@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams, useRouteLoaderData } from 'react-router';
+import { Link, useRouteLoaderData } from 'react-router';
 import {
   Alert,
   AlertDescription,
@@ -22,21 +22,11 @@ import {
   LoginRequiredState,
   RetryButton,
   StandaloneHeader,
-  safeNext,
   usePageTitle,
 } from './components';
-import { FeedLanding } from './landing';
 import { SourceDirectory } from './source-directory';
 
 type SourceState = ReadingRequestState<Source[]>;
-
-export function LoginPage() {
-  usePageTitle('登录');
-  const [params] = useSearchParams();
-  const next = safeNext(params.get('next'));
-
-  return <FeedLanding loginHref={`/auth/login?next=${encodeURIComponent(next)}`} />;
-}
 
 export function AccessPage() {
   usePageTitle('开通 Feed 访问权限');

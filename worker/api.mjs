@@ -1,16 +1,26 @@
 import {readArchivedTables} from './reading-tables.mjs';
 import {json} from './utils.mjs';
-import {createSources} from './sources.mjs';
+import {createSources,readerSources} from './sources.mjs';
 import {serveObject,serveSnapshot} from './storage.mjs';
 import {archiveRoute} from './archive-api.mjs';
 import {articlePageSize,versionedList} from './article-read-queries.mjs';
 import {noticeFilters,noticeWhere} from './bailian-filters.mjs';
 import {bailianSearch} from './bailian-search.mjs';
 const columns=`a.id,a.title,a.source_id AS sourceId,s.name AS sourceName,a.url,NULLIF(a.published_at,'unknown') AS publishedAt,a.captured_at AS capturedAt,a.status,a.attachment_count AS attachmentCount,a.excerpt`;
+// Only used after the normal live access check, and only for the default page.
+export async function readHome(env){
+  const [list,sources]=await Promise.all([
+    versionedList(env,noticeFilters(new URLSearchParams(),[]),'',1),
+    readerSources(env),
+  ]);
+  return {...list,sources};
+}
+
 export async function apiRoute(request,env,{admin=false}={}){
-  const url=new URL(request.url),path=url.pathname,configuredSources=await createSources(env).all(),dynamic=env.SOURCE_MANAGEMENT_ENABLED==='true';
+  const url=new URL(request.url),path=url.pathname,dynamic=env.SOURCE_MANAGEMENT_ENABLED==='true';
   if(!['GET','HEAD'].includes(request.method))return json({error:'Method not allowed'},405);
   if(path==='/api/articles'||path==='/api/articles/search'){
+    const configuredSources=url.searchParams.has('site')||url.searchParams.has('source')?await readerSources(env):[];
     const filters=noticeFilters(url.searchParams,configuredSources);
     if(filters.error)return json({error:filters.error},400);
     const query=(url.searchParams.get('q')||'').trim();
@@ -36,7 +46,9 @@ export async function apiRoute(request,env,{admin=false}={}){
   }
   const archived=await archiveRoute(request,env);if(archived)return archived;
   if(path==='/api/sources'){
+    if(dynamic&&request.headers.get('X-Feed-View')==='catalog')return json({sources:await readerSources(env)});
     if(dynamic){const sources=await createSources(env).listSources();return json({sources:sources.map(source=>({id:source.id,siteId:source.siteId,siteName:source.siteName,name:source.name,url:source.url,listUrl:source.listUrl??null,enabled:source.enabled,siteEnabled:source.siteEnabled,validationState:source.validationState,refreshIntervalSec:source.refreshIntervalSec,nextDiscoveryAt:source.nextDiscoveryAt,scheduledDiscoveryAt:source.scheduledDiscoveryAt,articleCount:source.articleCount,lastRunAt:source.lastRunAt??null,error:source.error??null}))});}
+    const configuredSources=await createSources(env).all();
     const rows=await env.DB.prepare('SELECT s.*, (SELECT COUNT(*) FROM articles a WHERE a.source_id=s.id) AS articleCount FROM sources s').all();
     return json({sources:configuredSources.map(s=>{const row=rows.results.find(r=>r.id===s.id);return {id:s.id,siteId:s.siteId,siteName:s.name,name:s.name,url:s.url,listUrl:s.listUrls[0]??s.url,articleCount:row?.articleCount??0,lastRunAt:row?.last_run_at??null,error:row?.error??null};})});
   }

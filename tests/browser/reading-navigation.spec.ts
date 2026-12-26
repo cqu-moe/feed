@@ -1,5 +1,42 @@
 import { test, expect, articleId, installReadingRoutes } from './fixtures';
 
+test('a combined first page and detail avoid duplicate reads and are not reused on Back', async ({ page }) => {
+  const { detail } = await installReadingRoutes(page);
+  const requests: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/')) requests.push(url.pathname + url.search);
+  });
+  const session = { authenticated: true, entitled: true, admin: false, user: { id: 'reader' } };
+  await page.route('**/api/session?view=home', route => route.fulfill({ json: {
+    ...session, home: {
+      articles: [{ ...detail.article, title: '首屏通知' }], total: 1, page: 1, pageSize: 20,
+      sources: [{ id: 'academic', siteId: 'university', name: '教务处', url: 'https://example.edu/', lastRunAt: null, articleCount: 1 }],
+    },
+  } }));
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    ...session, account: {
+      status: 'available', access: true, subscriptionLimit: { kind: 'limited', value: 7 },
+      email: { status: 'verified', address: 'reader@example.test' },
+    },
+  } }));
+  await page.route(`**/api/articles/${articleId}`, route => route.fulfill({ json: {
+    ...detail, revisions: [detail.revision],
+  } }));
+  await page.goto('/');
+  await page.getByRole('link', { name: '首屏通知' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: detail.article.title })).toBeVisible();
+  await page.getByRole('button', { name: '历史版本' }).click();
+  await expect(page.locator('.feed-history-list li')).toHaveCount(1);
+  expect(requests.splice(0)).toEqual(['/api/session?view=home', `/api/articles/${articleId}`]);
+  await page.goBack();
+  await expect(page.getByRole('link', { name: detail.article.title, exact: true })).toBeVisible();
+  expect(requests.splice(0).sort()).toEqual(['/api/articles', '/api/sources']);
+  await page.getByRole('link', { name: '账户', exact: true }).click();
+  await expect(page.getByText('reader@example.test')).toBeVisible();
+  expect(requests).toEqual(['/api/session']);
+});
+
 test.describe('touch search results', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 

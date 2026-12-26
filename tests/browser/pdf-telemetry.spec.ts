@@ -51,6 +51,10 @@ async function flushThroughAnotherDocument(page: Page, events: CapturedEvent[]) 
 }
 
 test('one standalone PDF open stays one event through page and zoom changes', async ({ page }) => {
+  const recorder: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.includes('posthog-recorder')) recorder.push(request.url());
+  });
   await installReadingRoutes(page, { kind: 'pdf', pdf: makePdf(3) });
   const events = await observeEvents(page);
   await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf`);
@@ -78,6 +82,7 @@ test('one standalone PDF open stays one event through page and zoom changes', as
   await expect(page.getByText('1 / 3')).toBeVisible();
   await flushThroughAnotherDocument(page, events);
   expect(pdfOpens(events, articleId)).toHaveLength(1);
+  expect(recorder).toEqual([]);
 });
 
 test('an embedded PDF does not add a standalone open event', async ({ page }) => {

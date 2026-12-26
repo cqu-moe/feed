@@ -470,6 +470,26 @@ test('immutable revisions preserve A-B-A bytes, reject incomplete defaults, and 
   }
 
   const current = await detail(articleId, undefined, cookie);
+  const read = (path, view) => miniflare.dispatchFetch(feedOrigin + path, {
+    headers: { Cookie: cookie, ...(view && { 'X-Feed-View': view }) },
+  });
+  const homePath = '/api/session?view=home';
+  const anonymous = await json(miniflare.dispatchFetch(feedOrigin + homePath));
+  assert.equal(anonymous.home, undefined);
+  const response = await read(homePath);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.match(response.headers.get('server-timing'), /auth;dur=\d+, read;dur=\d+/);
+  const session = await json(response);
+  assert.equal(session.account, undefined);
+  assert.equal((await json(read('/api/session', 'shell'))).account, undefined);
+  assert.ok((await json(read('/api/session'))).account);
+  const { sources, ...page } = session.home;
+  assert.deepEqual(page, await json(read('/api/articles')));
+  assert.deepEqual({ sources }, await json(read('/api/sources', 'catalog')));
+  assert.ok(sources.some(source => source.id === current.article.sourceId));
+  assert.ok(sources.every(source => !('validationState' in source) && !('config' in source)));
+  const combined = await json(read('/api/articles/' + articleId, 'detail'));
+  assert.deepEqual(combined, { ...current, revisions: revisions.revisions });
   assert.equal(current.revision.revisionNo, 3);
   assert.match(current.article.bodyText, /版本 A 的中文正文/);
   assert.deepEqual(

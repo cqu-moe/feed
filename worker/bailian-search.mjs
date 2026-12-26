@@ -85,16 +85,23 @@ export async function bailianSearch(env,query,filters,sources){
     const byFile=new Map(docs.map(d=>[d.fileId,d]));
     const cards=await relatedArticleCards(env,filters,[...new Set(docs.map(d=>d.articleId))]);
     const byArticle=new Map(cards.map(c=>[c.id,c]));
-    const articles=[...linked];
+    const articles=[...linked],matches=[];
     for(const hit of hits.values()){
       const doc=byFile.get(hit.fileId),card=doc&&byArticle.get(doc.articleId);
       if(!card)continue;
       const content=clean(hit.content)||hit.content.trim();
       const {quote,display}=excerpt(content,query);
-      const match=await sourceLink(env,doc,content,quote);
-      articles.push({...card,excerpt:display,match});
+      matches.push({card,display,doc,content,quote});
       byArticle.delete(doc.articleId);
-      if(articles.length===articlePageSize)break;
+      if(articles.length+matches.length===articlePageSize)break;
+    }
+    // Only the final page needs R2 page evidence. Keep provider order and
+    // bound simultaneous PDF evidence buffers independently of the hit count.
+    const concurrency=4;
+    for(let i=0;i<matches.length;i+=concurrency){
+      articles.push(...await Promise.all(matches.slice(i,i+concurrency).map(async({card,display,doc,content,quote})=>({
+        ...card,excerpt:display,match:await sourceLink(env,doc,content,quote),
+      }))));
     }
     console.info(JSON.stringify({event:'bailian_search',outcome:'ok',results:articles.length}));
     return results(articles);

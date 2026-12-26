@@ -187,8 +187,18 @@ function applyIdentity(posthog: PostHogClient, userId: string | null): void {
 }
 
 function syncReplay(posthog: PostHogClient, location: { pathname: string; search: string; hash: string }): void {
-  if (window.location.origin === "https://feed.cqu.moe" && isReplayAllowed(location.pathname, location.search, location.hash)) posthog.startSessionRecording(true);
-  else posthog.stopSessionRecording();
+  if (window.location.origin !== 'https://feed.cqu.moe' || !isReplayAllowed(location.pathname, location.search, location.hash)) {
+    posthog.stopSessionRecording();
+    return;
+  }
+  // A late import must never start recording after navigation to a private
+  // route. Failure to load this optional extension leaves event capture intact.
+  void import('posthog-js/dist/posthog-recorder').then(() => {
+    if (client === posthog && replayLocation === location && activeUserId &&
+      isReplayAllowed(window.location.pathname, window.location.search, window.location.hash)) {
+      posthog.startSessionRecording(true);
+    }
+  }).catch(() => posthog.stopSessionRecording());
 }
 
 export function initFeedTelemetry(): Promise<boolean> {
@@ -205,10 +215,7 @@ export function initFeedTelemetry(): Promise<boolean> {
 
   initialization = (async (): Promise<boolean> => {
     try {
-      const [{ default: loadedPostHog }] = await Promise.all([
-        import('posthog-js/dist/module.no-external'),
-        import('posthog-js/dist/posthog-recorder'),
-      ]);
+      const { default: loadedPostHog } = await import('posthog-js/dist/module.no-external');
       loadedPostHog.init(token, {
         api_host: host,
         asset_host: host,

@@ -23,6 +23,37 @@ test('blank fragments do not reserve a file or a rank in the candidate window',(
   assert.deepEqual([...hits.values()],[first,later]);
 });
 
+test('PDF evidence reads overlap within a bound, preserving provider rank and exact page links',async t=>{
+  const ids=['a','f','c','d','b','e'].map(letter=>letter.repeat(24));
+  const nodes=[ids[0],...ids].map(id=>({metadata:{doc_id:id,content:'申请奖学金'}}));
+  const f=await searchFixture(t,`import {apiRoute} from './worker/api.mjs';
+    export default {async fetch(req,env){
+      let active=0,peak=0,reads=0;
+      const ARCHIVE={async get(key){
+        reads++;
+        peak=Math.max(peak,++active);
+        try{
+          await new Promise(resolve=>setTimeout(resolve,key.startsWith('a')?30:10));
+          return await env.ARCHIVE.get(key);
+        }finally{active--;}
+      }};
+      const response=await apiRoute(req,{...env,ARCHIVE});
+      return Response.json({peak,reads,...await response.json()});
+    }};`,{outbound:()=>Response.json({success:true,status:'SUCCESS',data:{nodes}})});
+  await seedSources(f.db);
+  for(const [i,id] of ids.entries()){
+    await notice(f.db,id,'通知'+i,'详见附件','2026-02-01');
+    await f.bucket.put(id,JSON.stringify([{number:i+1,text:'申请奖学金'}]));
+  }
+  await f.db.prepare('UPDATE bailian_notices SET projected=generation').run();
+  await f.db.prepare(`INSERT INTO bailian_files(id,article_id,generation,slot,label,fingerprint,file_id,state,filename,evidence_key)
+    SELECT article_id,article_id,generation,'pdf','附件','test',article_id,'ready','attachment-1.pdf',article_id FROM bailian_notices`).run();
+  const {peak,reads,articles}=await (await f.fetch('/api/articles?q=奖学金')).json();
+  assert.equal(peak,4);
+  assert.equal(reads,6);
+  assert.deepEqual(articles.map(row=>row.match.href),ids.map((id,i)=>'/reader/'+id+'/attachment-1.pdf?page='+(i+1)));
+});
+
 test('adding a 32nd site cannot push an eligible notice out of the remote candidate window',async t=>{
   const day='2026-12-01',requests=[],starts=[];
   const sources=Array.from({length:33},(_,i)=>({

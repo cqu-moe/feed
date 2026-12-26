@@ -37,8 +37,8 @@ function cardSource(clauses){
     LEFT JOIN article_revisions observed ON observed.id=a.latest_observed_revision_id${where}`;
 }
 
-async function articleCards(env,clauses,bindings,limit,offset=0){
-  const rows=await env.DB.prepare(`SELECT a.id,${title} AS title,a.source_id AS sourceId,s.name AS sourceName,a.url,
+function cardStatement(env,clauses,bindings,limit,offset=0){
+  return env.DB.prepare(`SELECT a.id,${title} AS title,a.source_id AS sourceId,s.name AS sourceName,a.url,
     ${publishedDay} AS publishedAt,a.captured_at AS capturedAt,
     COALESCE(r.observed_at,observed.observed_at) AS revisionObservedAt,
     CASE WHEN m.revision_id IS NOT NULL THEN 'complete' WHEN observed.id IS NOT NULL THEN 'partial' ELSE a.status END AS status,
@@ -46,8 +46,15 @@ async function articleCards(env,clauses,bindings,limit,offset=0){
       WHERE q.revision_id=COALESCE(m.revision_id,observed.id) AND q.kind IN ('attachment','body_pdf')) END AS attachmentCount,
     COALESCE(m.summary,a.excerpt) AS excerpt
     ${cardSource(clauses)} ORDER BY publishedAt DESC,a.id LIMIT ? OFFSET ?`)
-    .bind(...bindings,limit,offset).all();
+    .bind(...bindings,limit,offset);
+}
+
+function presentCards(rows){
   return rows.results.map(({revisionObservedAt,...row})=>({...row,capturedAt:revisionObservedAt===null?row.capturedAt:new Date(revisionObservedAt).toISOString()}));
+}
+
+async function articleCards(env,clauses,bindings,limit){
+  return presentCards(await cardStatement(env,clauses,bindings,limit).all());
 }
 
 function cardFilters(env,filters){
@@ -75,7 +82,12 @@ export async function versionedList(env,filters,query,page){
   const {clauses,bindings}=cardFilters(env,filters);
   const search=readingTitleClauses(query);
   clauses.push(...search.clauses);bindings.push(...search.bindings);
-  const count=await env.DB.prepare(`SELECT COUNT(*) AS n ${cardSource(clauses)}`).bind(...bindings).first();
-  const articles=await articleCards(env,clauses,bindings,articlePageSize,(page-1)*articlePageSize);
-  return {articles,total:count.n,page,pageSize:articlePageSize};
+  // Every article has one primary source (FK). Only filtered counts need the
+  // revision joins. Count and cards share one D1 round trip and snapshot.
+  const from=clauses.length?cardSource(clauses):'FROM articles';
+  const [count,rows]=await env.DB.batch([
+    env.DB.prepare(`SELECT COUNT(*) AS n ${from}`).bind(...bindings),
+    cardStatement(env,clauses,bindings,articlePageSize,(page-1)*articlePageSize),
+  ]);
+  return {articles:presentCards(rows),total:count.results[0].n,page,pageSize:articlePageSize};
 }
