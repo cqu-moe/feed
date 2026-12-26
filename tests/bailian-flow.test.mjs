@@ -23,7 +23,7 @@ test('blank fragments do not reserve a file or a rank in the candidate window',(
   assert.deepEqual([...hits.values()],[first,later]);
 });
 
-test('PDF evidence reads overlap within a bound, preserving provider rank and exact page links',async t=>{
+test('PDF evidence reads overlap within a bound, preserving title priority, provider rank and exact page links',async t=>{
   const ids=['a','f','c','d','b','e'].map(letter=>letter.repeat(24));
   const nodes=[ids[0],...ids].map(id=>({metadata:{doc_id:id,content:'申请奖学金'}}));
   const f=await searchFixture(t,`import {apiRoute} from './worker/api.mjs';
@@ -42,7 +42,7 @@ test('PDF evidence reads overlap within a bound, preserving provider rank and ex
     }};`,{outbound:()=>Response.json({success:true,status:'SUCCESS',data:{nodes}})});
   await seedSources(f.db);
   for(const [i,id] of ids.entries()){
-    await notice(f.db,id,'通知'+i,'详见附件','2026-02-01');
+    await notice(f.db,id,id===ids.at(-1)?'奖学金通知':'通知'+i,'详见附件','2026-02-01');
     await f.bucket.put(id,JSON.stringify([{number:i+1,text:'申请奖学金'}]));
   }
   await f.db.prepare('UPDATE bailian_notices SET projected=generation').run();
@@ -51,8 +51,15 @@ test('PDF evidence reads overlap within a bound, preserving provider rank and ex
   const {peak,reads,articles}=await (await f.fetch('/api/articles?q=奖学金')).json();
   assert.equal(peak,4);
   assert.equal(reads,6);
-  assert.deepEqual(articles.map(row=>row.match.href),ids.map((id,i)=>'/reader/'+id+'/attachment-1.pdf?page='+(i+1)));
+  const links=ids.map((id,i)=>'/reader/'+id+'/attachment-1.pdf?page='+(i+1));
+  assert.deepEqual(articles.map(row=>row.match.href),[links.at(-1),...links.slice(0,-1)]);
 });
+
+async function indexNoticeBodies(db){
+  await db.prepare('UPDATE bailian_notices SET projected=generation').run();
+  await db.prepare(`INSERT INTO bailian_files(id,article_id,generation,slot,label,fingerprint,file_id,state)
+    SELECT article_id,article_id,generation,'body','正文','test',article_id,'ready' FROM bailian_notices`).run();
+}
 
 test('adding a 32nd site cannot push an eligible notice out of the remote candidate window',async t=>{
   const day='2026-12-01',requests=[],starts=[];
@@ -80,10 +87,10 @@ test('adding a 32nd site cannot push an eligible notice out of the remote candid
     db.prepare('INSERT INTO sources(id,site_id,name,url) VALUES (?,?,?,?)')
       .bind(sourceId,siteId,sourceId,'https://'+sourceId+'.test/'),
   ]));
-  async function index(letter,...members){
+  async function index(letter,title,...members){
     const id=letter.repeat(24);
     await db.prepare(`INSERT INTO articles(id,source_id,url,title,published_at,discovered_at,status,body_text)
-      VALUES (?,?,?,'补考通知',?,?,'complete','补考通知')`).bind(id,members[0].sourceId,'https://school.test/'+id,day,day).run();
+      VALUES (?,?,?,?,?,?,'complete','补考通知')`).bind(id,members[0].sourceId,'https://school.test/'+id,title,day,day).run();
     for(const member of members.slice(1)){
       await db.prepare(`INSERT INTO article_sources(article_id,source_id,first_seen_at,last_seen_at,discovery_class,date_precision,source_timezone)
         VALUES (?,?,0,0,'migrated','day','Asia/Shanghai')`).bind(id,member.sourceId).run();
@@ -94,13 +101,11 @@ test('adding a 32nd site cannot push an eligible notice out of the remote candid
   // A popular, unselected column fills the entire unfiltered top K with fragments.
   const noise={id:'unselected',tags:await buildSearchTags([sources[32]],day)};
   ranked.push(...Array(relatedCandidateLimit).fill(noise));
-  const first=await index('a',sources[0]);
-  const second=await index('b',sources[1]);
-  const last=await index('c',sources[31]);
-  const shared=await index('d',sources[0],sources[31]);
-  await db.prepare('UPDATE bailian_notices SET projected=generation').run();
-  await db.prepare(`INSERT INTO bailian_files(id,article_id,generation,slot,label,fingerprint,file_id,state)
-    SELECT article_id,article_id,generation,'body','正文','test',article_id,'ready' FROM bailian_notices`).run();
+  const first=await index('a','关于开展出国交流项目的通知',sources[0]);
+  const second=await index('b','关于课程安排的通知',sources[1]);
+  const last=await index('c','关于开展本科生学生证补办工作的通知',sources[31]);
+  const shared=await index('d','关于考试安排的通知',sources[0],sources[31]);
+  await indexNoticeBodies(db);
   const params=new URLSearchParams({q:'补考',from:day,to:day});
   for(const s of sources.slice(0,31))params.append('source',s.sourceId);
   const query=async()=>f.fetch('/api/articles?'+params);
@@ -113,12 +118,29 @@ test('adding a 32nd site cannot push an eligible notice out of the remote candid
   // Measured at the local HTTP boundary, allowing for transport jitter.
   assert.ok(starts[2]-starts[1]>=900,'the same user search must pace requests for the 1 QPS tier');
   for(const groups of requests)assert.deepEqual(groups[1].tags,requests[0][1].tags);
+  params.set('q','学生证补办');
+  assert.deepEqual(await ids(),[last,first,second,shared],'a title hit in the second batch leads without losing semantic results');
   failLastBatch=true;
   assert.equal((await query()).status,503,'a failed batch must not silently return a partial page');
   params.delete('q');
   const before=requests.length;
   assert.equal((await (await query()).json()).total,4);
   assert.equal(requests.length,before,'browsing does not call the provider');
+});
+
+test('visible title matches are promoted before truncation and ties keep retrieval order',async t=>{
+  const titles=[...Array(20).fill('交流项目'), 'ＣＱＵ 学籍办理', 'CQU学籍管理'];
+  const ids=titles.map((_,i)=>i.toString(16).padStart(24,'0'));
+  const nodes=ids.map(id=>({metadata:{doc_id:id,content:'申请流程'}}));
+  const f=await searchFixture(t,`import {apiRoute} from './worker/api.mjs';
+    export default {fetch(req,env){return apiRoute(req,env)}};`,{outbound:async()=>
+    Response.json({success:true,status:'SUCCESS',data:{nodes}})});
+  await seedSources(f.db);
+  for(const [i,title] of titles.entries())await notice(f.db,ids[i],title,'申请流程','2026-12-01');
+  await indexNoticeBodies(f.db);
+  const res=await f.fetch('/api/articles?'+new URLSearchParams({q:'cqu 学籍'}));
+  const {articles}=await res.json();
+  assert.deepEqual(articles.map(row=>row.id),[...ids.slice(20),...ids.slice(0,18)]);
 });
 
 test('HTTP upload, file-level import and ranked Chinese searches round-trip through D1 and R2',async t=>{
