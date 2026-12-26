@@ -74,6 +74,23 @@ async function searchCandidates(client,query,batches){
   return mergeRankedHits(ranked);
 }
 
+// Rank only eligible notices using the title the reader will see. Keep the
+// first matching file and the merged retrieval order within each group.
+function rankNotices(query,hits,docs,cards){
+  const byFile=new Map(docs.map(d=>[d.fileId,d]));
+  const byArticle=new Map(cards.map(c=>[c.id,c]));
+  const needle=normalized(query);
+  const titleMatches=[],others=[];
+  for(const hit of hits.values()){
+    const doc=byFile.get(hit.fileId),card=doc&&byArticle.get(doc.articleId);
+    if(!card)continue;
+    const group=normalized(card.title).includes(needle)?titleMatches:others;
+    group.push({hit,doc,card});
+    byArticle.delete(card.id);
+  }
+  return titleMatches.concat(others);
+}
+
 export async function bailianSearch(env,query,filters,sources){
   const linked=await linkedTitleCards(env,filters,query);
   const results=articles=>json({articles,total:articles.length,page:1,pageSize:articlePageSize,searchKind:'related'});
@@ -82,18 +99,13 @@ export async function bailianSearch(env,query,filters,sources){
   try{
     const hits=await searchCandidates(createBailianClient(env),query,batches);
     const docs=await lookupSearchDocuments(env,[...hits.keys()]);
-    const byFile=new Map(docs.map(d=>[d.fileId,d]));
     const cards=await relatedArticleCards(env,filters,[...new Set(docs.map(d=>d.articleId))]);
-    const byArticle=new Map(cards.map(c=>[c.id,c]));
     const articles=[...linked];
-    for(const hit of hits.values()){
-      const doc=byFile.get(hit.fileId),card=doc&&byArticle.get(doc.articleId);
-      if(!card)continue;
+    for(const {hit,doc,card} of rankNotices(query,hits,docs,cards)){
       const content=clean(hit.content)||hit.content.trim();
       const {quote,display}=excerpt(content,query);
       const match=await sourceLink(env,doc,content,quote);
       articles.push({...card,excerpt:display,match});
-      byArticle.delete(doc.articleId);
       if(articles.length===articlePageSize)break;
     }
     console.info(JSON.stringify({event:'bailian_search',outcome:'ok',results:articles.length}));
