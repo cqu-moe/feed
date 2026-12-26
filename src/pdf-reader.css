@@ -90,7 +90,8 @@
   place-items: center;
 }
 
-@container feed-reader (inline-size < 26rem) {
+/* Leave room for three-digit page numbers and 44px touch targets. */
+@container feed-reader (inline-size < 30rem) {
   .feed-reader-toolbar {
     gap: var(--space-1);
     padding-inline: var(--space-1);
@@ -118,7 +119,7 @@
 }
 
 @media (pointer: coarse) {
-  @container feed-reader (inline-size < 26rem) {
+  @container feed-reader (inline-size < 30rem) {
     .feed-reader-page-status {
       min-width: 2.25rem;
     }
