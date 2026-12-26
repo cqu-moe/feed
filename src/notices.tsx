@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Link, useLocation, useOutletContext, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import {
   Alert,
   AlertDescription,
@@ -81,7 +81,7 @@ function initialHome(value: unknown) {
   }
 }
 
-export function ArticlesPage() {
+export function ArticlesPage({ entry }: { entry: unknown }) {
   usePageTitle('重大通知存档');
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -95,8 +95,7 @@ export function ArticlesPage() {
   const committedPage = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
   const search = searchParams(committedQuery, filters, committedPage).toString();
   const input = useRef<HTMLInputElement>(null);
-  const entry = useOutletContext();
-  const [home] = useState(() => !search ? initialHome(entry) : null);
+  const [home] = useState(() => !location.search ? initialHome(entry) : null);
   const initialList = useRef(Boolean(home));
   const [sourceState, setSourceState] = useState<SourceState>(() => home
     ? { kind: 'success', data: home.sources } : { kind: 'loading' });

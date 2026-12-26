@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import {
@@ -12,6 +12,7 @@ import {
   useLoaderData,
   useNavigate,
   useRouteError,
+  useRouteLoaderData,
   type LoaderFunctionArgs,
   type RouteObject,
   type ShouldRevalidateFunction,
@@ -49,7 +50,7 @@ async function pdfRoute() {
   return { element: <><TelemetryRoute /><PdfReader /></> };
 }
 
-type RootLoader = { session: Session; home?: unknown };
+type RootLoader = { session: Session; home?: { key: string; data: unknown } };
 const shell = { headers: { 'X-Feed-View': 'shell' } };
 const accountPath = /^\/account\/*$/i;
 
@@ -64,9 +65,10 @@ function confirmSession(session: Session, startedAt: number): void {
   }
 }
 
-function loginRedirect() {
-  const current = window.location.pathname + window.location.search;
-  return `/login?next=${encodeURIComponent(current)}`;
+function loginRedirect(request: Request) {
+  // A loader can redirect before the browser has committed the destination.
+  const { pathname, search } = new URL(request.url);
+  return `/login?next=${encodeURIComponent(pathname + search)}`;
 }
 
 async function loadAuthenticatedSession({ request }: LoaderFunctionArgs): Promise<RootLoader> {
@@ -75,13 +77,18 @@ async function loadAuthenticatedSession({ request }: LoaderFunctionArgs): Promis
   const home = pathname === '/' && !search;
   const result = await requestJson(home ? '/api/session?view=home' : '/api/session', value => {
     const session = parseSession(value);
-    return { session, home: home && session.entitled && isRecord(value) ? value.home : undefined };
+    return {
+      session,
+      home: home && session.entitled
+        ? { key: crypto.randomUUID(), data: isRecord(value) ? value.home : undefined }
+        : undefined,
+    };
   }, {
     signal: request.signal,
     headers: accountPath.test(pathname) || home ? {} : shell.headers,
   });
   if (!result.ok) throw new Response(null, { status: result.status || 503 });
-  if (!result.data.session.authenticated) throw redirect(loginRedirect());
+  if (!result.data.session.authenticated) throw redirect(loginRedirect(request));
   confirmSession(result.data.session, startedAt);
   return result.data;
 }
@@ -102,24 +109,24 @@ function openNotice({ request, params }: LoaderFunctionArgs) {
   };
 }
 
-async function loadProtectedSession(): Promise<RootLoader> {
+async function loadProtectedSession({ request }: LoaderFunctionArgs): Promise<RootLoader> {
   const startedAt = performance.now();
   const result = await requestJson('/api/session', parseSession, shell);
   if (!result.ok) throw new Response(null, { status: result.status });
-  if (!result.data.authenticated) throw redirect(loginRedirect());
+  if (!result.data.authenticated) throw redirect(loginRedirect(request));
   confirmSession(result.data, startedAt);
   if (!result.data.entitled) {
-    const current = window.location.pathname + window.location.search;
-    throw redirect(`/access?returnTo=${encodeURIComponent(current)}`);
+    const { pathname, search } = new URL(request.url);
+    throw redirect(`/access?returnTo=${encodeURIComponent(pathname + search)}`);
   }
   return { session: result.data };
 }
 
-async function loadAdminSession(): Promise<RootLoader> {
+async function loadAdminSession({ request }: LoaderFunctionArgs): Promise<RootLoader> {
   const startedAt = performance.now();
   const result = await requestJson('/api/session', parseSession, shell);
   if (!result.ok) throw new Response(null, { status: result.status });
-  if (!result.data.authenticated) throw redirect(loginRedirect());
+  if (!result.data.authenticated) throw redirect(loginRedirect(request));
   confirmSession(result.data, startedAt);
   if (!result.data.admin) throw new Response(null, { status: 403 });
   return { session: result.data };
@@ -136,14 +143,14 @@ async function loadLogin({ request }: LoaderFunctionArgs) {
   throw redirect(next);
 }
 
-async function loadAccess() {
+async function loadAccess({ request }: LoaderFunctionArgs) {
   const startedAt = performance.now();
   const result = await requestJson('/api/session', parseSession, shell);
   if (!result.ok) throw new Response(null, { status: result.status });
-  if (!result.data.authenticated) throw redirect(loginRedirect());
+  if (!result.data.authenticated) throw redirect(loginRedirect(request));
   confirmSession(result.data, startedAt);
   if (result.data.entitled) {
-    throw redirect(safeNext(new URL(window.location.href).searchParams.get('returnTo')));
+    throw redirect(safeNext(new URL(request.url).searchParams.get('returnTo')));
   }
   return { session: result.data };
 }
@@ -155,6 +162,8 @@ const revalidateSession: ShouldRevalidateFunction = ({
 }) => {
   const path = currentUrl.pathname;
   if (accountPath.test(nextUrl.pathname) && !accountPath.test(path)) return true;
+  // A new visit must not reuse the previous home's private loader data.
+  if (path !== '/' && nextUrl.pathname === '/' && !nextUrl.search) return true;
   if (!formMethod && ((path === '/' && nextUrl.pathname.startsWith('/articles/'))
     || (path.startsWith('/articles/') && nextUrl.pathname === '/'))) return false;
   if (!formMethod && path === nextUrl.pathname && currentUrl.search !== nextUrl.search
@@ -162,12 +171,15 @@ const revalidateSession: ShouldRevalidateFunction = ({
   return defaultShouldRevalidate;
 };
 
+function NoticeListRoute() {
+  const { session, home } = useRouteLoaderData('feed-root') as RootLoader;
+  if (!session.entitled) return <AccessDeniedState />;
+  // Reset list state on a fresh home response, never on individual filter edits.
+  return <ArticlesPage key={home?.key} entry={home?.data} />;
+}
+
 function Layout() {
-  const { session, home } = useLoaderData() as RootLoader;
-  // The home payload belongs to the entry navigation only. Back and subsequent
-  // visits must make a fresh authorized read, even for the same history key.
-  const entry = useRef(home);
-  useLayoutEffect(() => { entry.current = undefined; }, []);
+  const { session } = useLoaderData() as RootLoader;
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -222,7 +234,7 @@ function Layout() {
     >
       <TelemetryRoute />
       <ContentContainer width="standard">
-        <Outlet context={entry.current} />
+        <Outlet />
       </ContentContainer>
     </AppShell>
   );
@@ -353,7 +365,7 @@ const routes: RouteObject[] = [
     element: <Layout />,
     errorElement: <RouteError />,
     children: [
-      { index: true, Component: ArticlesPage },
+      { index: true, Component: NoticeListRoute },
       { path: 'articles/:id', loader: openNotice, lazy: async () => ({ Component: (await import('./article-detail')).ArticleDetailPage }) },
       { path: 'sources', lazy: async () => ({ Component: (await import('./pages')).SourcesPage }) },
       { path: 'subscriptions', lazy: async () => ({ Component: (await import('./subscriptions')).SubscriptionsPage }) },

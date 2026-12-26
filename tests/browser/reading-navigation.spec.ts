@@ -8,9 +8,10 @@ test('a combined first page and detail avoid duplicate reads and are not reused 
     if (url.pathname.startsWith('/api/')) requests.push(url.pathname + url.search);
   });
   const session = { authenticated: true, entitled: true, admin: false, user: { id: 'reader' } };
+  let homeTitle = '首屏通知';
   await page.route('**/api/session?view=home', route => route.fulfill({ json: {
     ...session, home: {
-      articles: [{ ...detail.article, title: '首屏通知' }], total: 1, page: 1, pageSize: 20,
+      articles: [{ ...detail.article, title: homeTitle }], total: 1, page: 1, pageSize: 20,
       sources: [{ id: 'academic', siteId: 'university', name: '教务处', url: 'https://example.edu/', lastRunAt: null, articleCount: 1 }],
     },
   } }));
@@ -29,12 +30,34 @@ test('a combined first page and detail avoid duplicate reads and are not reused 
   await page.getByRole('button', { name: '历史版本' }).click();
   await expect(page.locator('.feed-history-list li')).toHaveCount(1);
   expect(requests.splice(0)).toEqual(['/api/session?view=home', `/api/articles/${articleId}`]);
+  homeTitle = '返回后更新的通知';
   await page.goBack();
-  await expect(page.getByRole('link', { name: detail.article.title, exact: true })).toBeVisible();
-  expect(requests.splice(0).sort()).toEqual(['/api/articles', '/api/sources']);
+  await expect(page.getByRole('link', { name: homeTitle, exact: true })).toBeFocused();
+  expect(requests.splice(0)).toEqual(['/api/session?view=home']);
+  homeTitle = '点击首页后更新的通知';
+  await page.locator('.feed-brand').first().click();
+  await expect(page.getByRole('link', { name: homeTitle, exact: true })).toBeVisible();
+  expect(requests.splice(0)).toEqual(['/api/session?view=home']);
+  session.entitled = false;
+  await page.locator('.feed-brand').first().click();
+  await expect(page.getByRole('heading', { name: '没有访问权限' })).toBeVisible();
+  await expect(page.locator('.notice-row')).toHaveCount(0);
+  expect(requests.splice(0)).toEqual(['/api/session?view=home']);
+  session.entitled = true;
   await page.getByRole('link', { name: '账户', exact: true }).click();
   await expect(page.getByText('reader@example.test')).toBeVisible();
   expect(requests).toEqual(['/api/session']);
+});
+
+test('after expiry the account navigation remains the sign-in target', async ({ page }) => {
+  await installReadingRoutes(page);
+  await page.goto('/');
+  await expect(page.locator('.notice-row')).toHaveCount(1);
+  await page.route('**/api/session', route => route.fulfill({ json: { authenticated: false, entitled: false } }));
+  await page.getByRole('link', { name: '账户', exact: true }).click();
+  await expect(page).toHaveURL('/login?next=%2Faccount');
+  await expect(page.getByRole('link', { name: '登录并开始阅读', exact: true }))
+    .toHaveAttribute('href', '/auth/login?next=%2Faccount');
 });
 
 test.describe('touch search results', () => {
