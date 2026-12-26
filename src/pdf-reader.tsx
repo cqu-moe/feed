@@ -120,20 +120,26 @@ function ArchivedPdf({ file, articleId, revisionId }: { file: string; articleId:
       });
     }, { signal });
     window.addEventListener('resize', () => {
-      if (pdf.currentScaleValue === 'page-width') {
-        // PDF.js anchors scaling to the first visible page, which may just be
-        // the tail of the previous page. Keep transient changes out of history.
-        const current = pdf.currentPageNumber;
-        fittingWidth = true;
-        try {
-          pdf.currentScaleValue = 'page-width';
-          // Assigning even the same page would discard the in-page offset.
-          if (pdf.currentPageNumber !== current) pdf.currentPageNumber = current;
-        } finally {
-          fittingWidth = false;
-        }
+      if (pdf.currentScaleValue !== 'page-width') {
+        pdf.update();
+        return;
       }
-      pdf.update();
+      // PDF.js may anchor scaling to the tail of the previous page. Keep
+      // transient page changes out of history until visibility settles.
+      const current = pdf.currentPageNumber;
+      fittingWidth = true;
+      try {
+        pdf.currentScaleValue = 'page-width';
+        // Height-only resizes change visibility without triggering a scale update.
+        pdf.update();
+        // Assigning even the same page would discard the in-page offset.
+        if (pdf.currentPageNumber !== current) {
+          pdf.currentPageNumber = current;
+          pdf.update();
+        }
+      } finally {
+        fittingWidth = false;
+      }
     }, { signal });
 
     task.promise.then(document => {

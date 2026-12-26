@@ -252,6 +252,22 @@ test('fit-width keeps the last page when widening a viewport that also shows the
   expect((await second.boundingBox())!.y).toBeLessThan(-200);
 });
 
+test('fit-width keeps the current page when only viewport height shrinks', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installReadingRoutes(page, { kind: 'pdf', pdf: makePdf(2) });
+  await page.goto(`/reader/${articleId}/revisions/${revisionId}/attachment-1.pdf?page=2`);
+  const second = page.locator('.pdfViewer .page[data-page-number="2"]');
+  await expect(second).toBeInViewport({ ratio: 0.99 });
+  await expect(page.locator('.pdfViewer .page[data-page-number="1"]')).toBeInViewport();
+  await expect(page.getByText('2 / 2')).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 500 });
+  await expect(page.getByText('PDF PAGE 2', { exact: true })).toBeInViewport();
+  await expect(second).toBeInViewport({ ratio: 0.7 });
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await expect(page).toHaveURL(/page=2$/);
+});
+
 test('page deep links normalize safely, support browser history, refresh, and original download', async ({ page }) => {
   const pdf = mixedLongPdf();
   await installReadingRoutes(page, { kind: 'pdf', pdf });
